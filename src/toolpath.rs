@@ -1,13 +1,21 @@
 use geo::{
-    Area, BoundingRect, Buffer, Intersects, Line, LineString, MapCoords, Orient, Point, Polygon,
-    Rect, Relate, Validation, orient::Direction,
+    BoundingRect, Buffer, Intersects, Line, LineString, MapCoords, Orient, Point, Polygon, Rect,
+    Relate, Validation, orient::Direction,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::geometry::{Outline, Profile, XY, rotate, xy};
 
+mod neighbors;
+mod routing;
+mod sequence;
+
 pub const DEFAULT_PRESET: &str = "3 mm Mild Steel";
 pub const ARC_TOLERANCE: f64 = 0.01;
+
+fn default_xy_clearance() -> f64 {
+    1.0
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
 pub struct PlasmaSettings {
@@ -20,6 +28,10 @@ pub struct PlasmaSettings {
     pub pierce_height: f64,
     pub touch_calibration: f64,
     pub cutting_height: f64,
+    #[serde(default = "default_xy_clearance")]
+    pub xy_clearance: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub high_retract_height: Option<f64>,
 }
 
 impl Default for PlasmaSettings {
@@ -34,11 +46,18 @@ impl Default for PlasmaSettings {
             pierce_height: 3.8,
             touch_calibration: -0.2,
             cutting_height: 1.5,
+            xy_clearance: default_xy_clearance(),
+            high_retract_height: None,
         }
     }
 }
 
 impl PlasmaSettings {
+    pub fn resolved_high_retract(self) -> f64 {
+        self.high_retract_height
+            .unwrap_or_else(|| 25.0_f64.max(self.pierce_height + 5.0))
+    }
+
     pub fn validate(self) -> Result<(), String> {
         for (value, range, label) in [
             (self.kerf_width, 0.0..=50.0, "Kerf width"),
@@ -50,6 +69,8 @@ impl PlasmaSettings {
             (self.pierce_height, 0.0..=100.0, "Pierce height"),
             (self.touch_calibration, -100.0..=100.0, "Touch calibration"),
             (self.cutting_height, 0.0..=100.0, "Cutting height"),
+            (self.xy_clearance, 0.0..=100.0, "XY clearance"),
+            (self.resolved_high_retract(), 0.0..=1000.0, "High retract"),
         ] {
             if !range.contains(&value) {
                 return Err(format!(
@@ -64,6 +85,9 @@ impl PlasmaSettings {
         }
         if self.pierce_height < self.cutting_height {
             return Err("Pierce height must be at or above cutting height".into());
+        }
+        if self.resolved_high_retract() <= self.pierce_height {
+            return Err("High retract must be above pierce height".into());
         }
         Ok(())
     }
@@ -119,19 +143,41 @@ pub enum ContourKind {
 }
 
 /// A single probe, pierce and closed cut. The torch is turned off at closure.
-/// The machine chooses how to probe and retract between successive cuts.
 #[derive(Debug)]
 pub struct ContourCut {
+    pub part_index: usize,
     pub kind: ContourKind,
     pub pierce: XY,
     pub lead_in: Segment,
     pub contour: Vec<Segment>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TravelMode {
+    Normal,
+    HighRetract { height: f64 },
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Traverse {
+    /// Includes the previous cut's exit and the next pierce.
+    pub points: Vec<XY>,
+    pub mode: TravelMode,
+}
+
+pub(super) fn distance(a: XY, b: XY) -> f64 {
+    let delta = a - b;
+    delta.x.hypot(delta.y)
+}
+
 #[derive(Debug)]
 pub struct Toolpath {
     pub settings: PlasmaSettings,
     pub cuts: Vec<ContourCut>,
+    /// Traverse i connects cuts i and i + 1.
+    pub traverses: Vec<Traverse>,
+    pub travel_distance: f64,
+    pub high_retract_count: usize,
 }
 
 struct Footprint {
@@ -175,41 +221,7 @@ pub fn plan(
         footprints.push(Footprint { material, bounds });
     }
 
-    let mut cuts = Vec::new();
-    for (index, footprint) in footprints.iter().enumerate() {
-        let material = &footprint.material;
-        let rings = std::iter::once((ContourKind::Outside, material.exterior())).chain(
-            material
-                .interiors()
-                .iter()
-                .map(|ring| (ContourKind::Hole, ring)),
-        );
-        for (kind, ring) in rings {
-            let cut = plan_contour(
-                kind,
-                ring,
-                &sheet.shape,
-                &footprints,
-                index,
-                settings,
-            )
-            .ok_or_else(|| {
-                let label = match kind {
-                    ContourKind::Hole => "a hole",
-                    ContourKind::Outside => "the outside contour",
-                };
-                format!("{} · No room for the lead-in on {label}. Try a smaller radius or angle, or adjust the layout.", parts[index].name)
-            })?;
-            cuts.push((Polygon::new(ring.clone(), vec![]).unsigned_area(), cut));
-        }
-    }
-    // Every enclosing loop has a greater area than the loops it encloses,
-    // including profiles nested in the holes of other profiles.
-    cuts.sort_by(|(a, _), (b, _)| a.total_cmp(b));
-    Ok(Toolpath {
-        settings,
-        cuts: cuts.into_iter().map(|(_, cut)| cut).collect(),
-    })
+    sequence::plan(sheet, parts, &footprints, settings)
 }
 
 fn compensated(nominal: Polygon, offset: f64) -> Result<Polygon, String> {
@@ -240,14 +252,22 @@ fn compensated(nominal: Polygon, offset: f64) -> Result<Polygon, String> {
     Ok(material.orient(Direction::Reversed))
 }
 
-fn plan_contour(
-    kind: ContourKind,
+#[derive(Debug)]
+struct Start {
+    edge: usize,
+    pierce: XY,
+    lead_in: Segment,
+    arc: LineString,
+    arc_bounds: Rect,
+}
+
+fn contour_starts(
     ring: &LineString,
     sheet: &Polygon,
     footprints: &[Footprint],
     owner: usize,
     settings: PlasmaSettings,
-) -> Option<ContourCut> {
+) -> Vec<Start> {
     let material = &footprints[owner].material;
     let other_rings: Vec<_> = std::iter::once(material.exterior())
         .chain(material.interiors())
@@ -265,11 +285,18 @@ fn plan_contour(
         .collect();
     candidates.sort_by(|(_, a), (_, b)| b.total_cmp(a));
 
+    let mut starts = Vec::new();
     for (index, length) in candidates {
         let edge = edges[index];
         let tangent = (edge.end - edge.start) / length;
         let left = xy(-tangent.y, tangent.x);
-        for fraction in [0.5, 0.25, 0.75] {
+        let intervals = ((length / 40.0).ceil() as usize).max(1) * 4;
+        let fractions = [0.5, 0.25, 0.75].into_iter().chain(
+            (1..intervals)
+                .filter(|i| i % (intervals / 4) != 0)
+                .map(|i| i as f64 / intervals as f64),
+        );
+        for fraction in fractions {
             let entry = edge.start + (edge.end - edge.start) * fraction;
             let center = entry + left * settings.lead_in_radius;
             let pierce = center + rotate(entry - center, -settings.lead_in_angle);
@@ -304,21 +331,16 @@ fn plan_contour(
                 continue;
             }
 
-            let contour = (0..edges.len())
-                .map(|step| Segment::Line {
-                    to: edges[(index + step) % edges.len()].end,
-                })
-                .chain(std::iter::once(Segment::Line { to: entry }))
-                .collect();
-            return Some(ContourCut {
-                kind,
+            starts.push(Start {
+                edge: index,
                 pierce,
                 lead_in,
-                contour,
+                arc,
+                arc_bounds,
             });
         }
     }
-    None
+    starts
 }
 
 #[cfg(test)]
@@ -329,6 +351,7 @@ mod tests {
         import::dxf_profiles,
         nesting::{NestSettings, nest},
     };
+    use geo::Area;
 
     fn sheet(size: f64) -> Outline {
         Outline::new(rectangle(xy(0.0, 0.0), xy(size, size)))
@@ -389,6 +412,13 @@ mod tests {
         let island = Profile::new("Island", rectangle(xy(30.0, 30.0), xy(50.0, 50.0)));
         let path = plan(&sheet(80.0), &[host, island], PlasmaSettings::default()).unwrap();
         assert_eq!(
+            path.cuts
+                .iter()
+                .map(|cut| cut.part_index)
+                .collect::<Vec<_>>(),
+            [1, 0, 0]
+        );
+        assert_eq!(
             path.cuts.iter().map(|cut| cut.kind).collect::<Vec<_>>(),
             [
                 ContourKind::Outside,
@@ -396,6 +426,339 @@ mod tests {
                 ContourKind::Outside
             ],
         );
+    }
+
+    #[test]
+    fn groups_parts_and_beats_area_sorted_travel_on_a_fixed_layout() {
+        let stock = sheet(135.0);
+        let frame = |name, min, max, hole_min, hole_max| {
+            Profile::new(
+                name,
+                Polygon::new(
+                    rectangle(min, max).exterior().clone(),
+                    vec![rectangle(hole_min, hole_max).exterior().clone()],
+                ),
+            )
+        };
+        let parts = [
+            frame(
+                "Left",
+                xy(8.0, 16.0),
+                xy(38.0, 48.0),
+                xy(16.0, 23.0),
+                xy(29.0, 41.0),
+            ),
+            frame(
+                "Middle",
+                xy(52.0, 23.0),
+                xy(79.0, 44.0),
+                xy(59.0, 29.0),
+                xy(69.0, 38.0),
+            ),
+            Profile::new("Right", rectangle(xy(95.0, 12.0), xy(124.0, 52.0))),
+        ];
+        let settings = PlasmaSettings::default();
+        let path = plan(&stock, &parts, settings).unwrap();
+        let repeat = plan(&stock, &parts, settings).unwrap();
+        assert_eq!(path.traverses, repeat.traverses);
+        assert_eq!(path.high_retract_count, 0);
+        assert_eq!(path.traverses.len(), path.cuts.len() - 1);
+        for owner in 0..parts.len() {
+            let indices: Vec<_> = path
+                .cuts
+                .iter()
+                .enumerate()
+                .filter_map(|(i, cut)| (cut.part_index == owner).then_some(i))
+                .collect();
+            assert!(indices.windows(2).all(|p| p[0] + 1 == p[1]));
+            assert_eq!(
+                path.cuts[*indices.last().unwrap()].kind,
+                ContourKind::Outside
+            );
+        }
+        for (pair, traverse) in path.cuts.windows(2).zip(&path.traverses) {
+            assert_eq!(traverse.points[0], pair[0].lead_in.end());
+            assert_eq!(traverse.points.last(), Some(&pair[1].pierce));
+        }
+        let footprints: Vec<_> = parts
+            .iter()
+            .map(|part| {
+                let material = compensated(
+                    part.outline.shape.map_coords(|point| part.transform(point)),
+                    settings.kerf_width / 2.0,
+                )
+                .unwrap();
+                Footprint {
+                    bounds: material.bounding_rect().unwrap(),
+                    material,
+                }
+            })
+            .collect();
+        let mut baseline = Vec::new();
+        let mut changed_start = false;
+        for (owner, footprint) in footprints.iter().enumerate() {
+            for ring in
+                std::iter::once(footprint.material.exterior()).chain(footprint.material.interiors())
+            {
+                let area = Polygon::new(ring.clone(), vec![]).unsigned_area();
+                let starts = contour_starts(ring, &stock.shape, &footprints, owner, settings);
+                let legacy = &starts[0];
+                baseline.push((area, legacy.lead_in.end(), legacy.pierce));
+                changed_start |= path.cuts.iter().any(|cut| {
+                    cut.part_index == owner
+                        && cut.pierce != legacy.pierce
+                        && starts.iter().any(|start| start.pierce == cut.pierce)
+                });
+            }
+        }
+        baseline.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let baseline_travel = baseline
+            .windows(2)
+            .map(|p| distance(p[0].1, p[1].2))
+            .sum::<f64>();
+        assert!(
+            path.travel_distance < baseline_travel,
+            "{} vs {baseline_travel}",
+            path.travel_distance
+        );
+        assert!(changed_start);
+    }
+
+    #[test]
+    fn can_travel_across_a_stock_notch_within_the_bounding_box() {
+        let stock = Outline::new(
+            crate::geometry::polygon(vec![
+                xy(0.0, 0.0),
+                xy(90.0, 0.0),
+                xy(90.0, 80.0),
+                xy(55.0, 80.0),
+                xy(55.0, 22.0),
+                xy(35.0, 22.0),
+                xy(35.0, 80.0),
+                xy(0.0, 80.0),
+            ])
+            .unwrap(),
+        );
+        let parts = [
+            Profile::new("Left", rectangle(xy(10.0, 55.0), xy(26.0, 70.0))),
+            Profile::new("Right", rectangle(xy(64.0, 55.0), xy(80.0, 70.0))),
+        ];
+        let path = plan(&stock, &parts, PlasmaSettings::default()).unwrap();
+        let travel = &path.traverses[0];
+        assert_eq!(travel.mode, TravelMode::Normal);
+        assert!(
+            travel
+                .points
+                .iter()
+                .all(|&point| stock.bounds.intersects(&Point::from(point)))
+        );
+        assert!(
+            !stock
+                .shape
+                .relate(&LineString::new(travel.points.clone()))
+                .is_covers()
+        );
+    }
+
+    #[test]
+    fn high_retract_cannot_make_a_blocked_cut_valid() {
+        let parts = [
+            Profile::new("Left", rectangle(xy(8.0, 10.0), xy(28.0, 30.0))),
+            Profile::new("Right", rectangle(xy(30.0, 10.0), xy(50.0, 30.0))),
+        ];
+        let error = plan(&sheet(70.0), &parts, PlasmaSettings::default()).unwrap_err();
+        assert!(error.contains("No complete toolpath found with clearance"));
+        let settings = PlasmaSettings {
+            xy_clearance: 0.0,
+            ..Default::default()
+        };
+        assert!(plan(&sheet(70.0), &parts, settings).is_ok());
+    }
+
+    #[test]
+    fn keeps_a_required_high_retract_in_the_complete_plan() {
+        let stock = Outline::new(rectangle(xy(0.0, 0.0), xy(55.0, 30.0)));
+        let parts = [
+            Profile::new("Left", rectangle(xy(7.0, 0.75), xy(27.0, 29.25))),
+            Profile::new("Right", rectangle(xy(28.5, 0.75), xy(48.5, 29.25))),
+        ];
+        let settings = PlasmaSettings {
+            kerf_width: 0.0,
+            high_retract_height: Some(33.0),
+            ..Default::default()
+        };
+        let path = plan(&stock, &parts, settings).unwrap();
+        assert_eq!(path.high_retract_count, 1);
+        assert_eq!(
+            path.traverses[0].mode,
+            TravelMode::HighRetract { height: 33.0 }
+        );
+    }
+
+    #[test]
+    fn plans_six_nested_sample_parts() {
+        let mut dxf = include_bytes!("../example-dxf/example-1-01-Body1-f4.dxf").as_slice();
+        let part = dxf_profiles("Sample", &mut dxf).unwrap().remove(0);
+        let stock = Outline::new(rectangle(xy(0.0, 0.0), xy(300.0, 200.0)));
+        let layout = nest(&stock, vec![part; 6], NestSettings::default());
+        assert_eq!(layout.placed, 6);
+        let settings = PlasmaSettings::default();
+        let path = plan(&stock, &layout.profiles, settings).unwrap();
+        let footprints: Vec<_> = layout
+            .profiles
+            .iter()
+            .map(|part| {
+                let material = compensated(
+                    part.outline.shape.map_coords(|point| part.transform(point)),
+                    settings.kerf_width / 2.0,
+                )
+                .unwrap();
+                Footprint {
+                    bounds: material.bounding_rect().unwrap(),
+                    material,
+                }
+            })
+            .collect();
+        let graph = neighbors::Graph::new(&footprints);
+        // Nesting numbers the bottom row first. In the example's top-first
+        // numbering, bottom-row indices 0 and 2 are parts 3 and 5.
+        assert_eq!(
+            footprints
+                .iter()
+                .filter(|part| part.bounds.center().y < 50.0)
+                .count(),
+            4
+        );
+        assert!(!graph.linked(0, 2));
+        let order: Vec<_> = path
+            .cuts
+            .iter()
+            .filter(|cut| cut.kind == ContourKind::Outside)
+            .map(|cut| cut.part_index)
+            .collect();
+        assert_eq!(order.len(), 6);
+        assert_eq!(path.high_retract_count, 0);
+        assert!(
+            order.windows(2).all(|pair| graph.linked(pair[0], pair[1])),
+            "{order:?}"
+        );
+    }
+
+    #[test]
+    fn outside_cut_starts_on_the_side_facing_the_next_part() {
+        let stock = Outline::new(rectangle(xy(0.0, 0.0), xy(120.0, 60.0)));
+        let parts: Vec<_> = [10.0, 45.0, 80.0]
+            .into_iter()
+            .map(|x| Profile::new("Rectangle", rectangle(xy(x, 15.0), xy(x + 25.0, 45.0))))
+            .collect();
+        let path = plan(&stock, &parts, PlasmaSettings::default()).unwrap();
+        assert_eq!(path.high_retract_count, 0);
+        let middle = &path.cuts[1];
+        let next = &path.cuts[2];
+        assert_eq!(middle.part_index, 1);
+        let towards = (parts[next.part_index].position.x - parts[1].position.x).signum();
+        let entry = middle.lead_in.end();
+        assert!(
+            (entry.x - parts[1].position.x) * towards > 12.0,
+            "{entry:?}"
+        );
+        assert_eq!(middle.contour.last().unwrap().end(), entry);
+    }
+
+    #[test]
+    fn hole_chain_finishes_at_the_outside_pierce_facing_the_next_part() {
+        let stock = Outline::new(rectangle(xy(0.0, 0.0), xy(160.0, 80.0)));
+        let outer = rectangle(xy(10.0, 20.0), xy(110.0, 62.0));
+        let holes = [24.0, 48.0, 76.0].map(|x| {
+            rectangle(xy(x, 32.0), xy(x + 12.0, 48.0))
+                .exterior()
+                .clone()
+        });
+        let parts = [
+            Profile::new(
+                "Three holes",
+                Polygon::new(outer.exterior().clone(), holes.into()),
+            ),
+            Profile::new("Next", rectangle(xy(122.0, 20.0), xy(146.0, 62.0))),
+        ];
+        let path = plan(&stock, &parts, PlasmaSettings::default()).unwrap();
+        assert_eq!(path.high_retract_count, 0);
+        for (index, right_edge) in [36.0, 60.0, 88.0].into_iter().enumerate() {
+            let cut = &path.cuts[index];
+            assert_eq!(cut.part_index, 0);
+            assert_eq!(cut.kind, ContourKind::Hole);
+            let exit = cut.lead_in.end();
+            assert!((exit.x - (right_edge - 0.7)).abs() < 1e-4, "{exit:?}");
+            assert_eq!(path.traverses[index].points.first(), Some(&exit));
+            assert_eq!(
+                path.traverses[index].points.last(),
+                Some(&path.cuts[index + 1].pierce)
+            );
+        }
+        let outside = &path.cuts[3];
+        assert_eq!(outside.part_index, 0);
+        assert_eq!(outside.kind, ContourKind::Outside);
+        assert!(outside.lead_in.end().x > 110.0);
+    }
+
+    #[test]
+    fn plans_four_by_two_sample_grid() {
+        let mut dxf = include_bytes!("../example-dxf/example-1-01-Body1-f4.dxf").as_slice();
+        let part = dxf_profiles("Sample", &mut dxf).unwrap().remove(0);
+        let bounds = part.outline.bounds;
+        let size = xy(bounds.width(), bounds.height());
+        let settings = PlasmaSettings::default();
+        for gap in [3.0, 6.0] {
+            let pitch = size + xy(gap, gap);
+            let parts: Vec<_> = (0..8)
+                .map(|index| {
+                    let mut part = part.clone();
+                    part.position = xy(
+                        5.0 + pitch.x * (index % 4) as f64,
+                        5.0 + pitch.y * (index / 4) as f64,
+                    ) + size / 2.0;
+                    part
+                })
+                .collect();
+            let stock = Outline::new(rectangle(
+                xy(0.0, 0.0),
+                xy(10.0 + 3.0 * pitch.x, 10.0 + pitch.y) + size,
+            ));
+            let start = std::time::Instant::now();
+            let path = plan(&stock, &parts, settings).unwrap();
+            eprintln!(
+                "4 × 2 DXF with {gap} mm gaps: {:.3?}, {:.2} mm XY travel",
+                start.elapsed(),
+                path.travel_distance
+            );
+            let repeat = plan(&stock, &parts, settings).unwrap();
+            assert_eq!(path.cuts.len(), 24);
+            assert_eq!(path.traverses, repeat.traverses);
+            assert_eq!(path.high_retract_count, 0);
+            assert_eq!(path.travel_distance, repeat.travel_distance);
+            let mut completed = [false; 8];
+            let (groups, _) = path.cuts.as_chunks::<3>();
+            let (repeated_groups, _) = repeat.cuts.as_chunks::<3>();
+            for (group, repeated) in groups.iter().zip(repeated_groups) {
+                let part = group[0].part_index;
+                assert!(!completed[part]);
+                completed[part] = true;
+                for (index, (cut, repeated)) in group.iter().zip(repeated).enumerate() {
+                    assert_eq!(cut.part_index, part);
+                    assert_eq!(cut.part_index, repeated.part_index);
+                    assert_eq!(cut.pierce, repeated.pierce);
+                    assert_eq!(cut.lead_in.end(), repeated.lead_in.end());
+                    assert_eq!(
+                        cut.kind,
+                        if index < 2 {
+                            ContourKind::Hole
+                        } else {
+                            ContourKind::Outside
+                        }
+                    );
+                }
+            }
+        }
     }
 
     #[test]

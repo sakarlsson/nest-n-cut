@@ -1310,8 +1310,13 @@ mod tests {
     fn toolpath_ribbon_calculates_and_paints_the_active_study() {
         let ctx = egui::Context::default();
         let mut app = test_app();
-        let part = Profile::new("Part", rectangle(xy(10.0, 10.0), xy(40.0, 30.0)));
-        app.studies[0].append(vec![part]);
+        let study = &mut app.studies[0];
+        study.sheet = crate::geometry::Outline::new(rectangle(xy(0.0, 0.0), xy(55.0, 30.0)));
+        study.plasma.kerf_width = 0.0;
+        study.append(vec![
+            Profile::new("Left", rectangle(xy(7.0, 0.75), xy(27.0, 29.25))),
+            Profile::new("Right", rectangle(xy(28.5, 0.75), xy(48.5, 29.25))),
+        ]);
         let frame = |app: &mut App, events| {
             ctx.run(
                 egui::RawInput {
@@ -1354,9 +1359,9 @@ mod tests {
         assert!(app.toolpath_panel.open);
         frame(&mut app, vec![]);
         click_label(&mut app, "Calculate toolpath");
-        let has_preview = |output: &egui::FullOutput| {
+        let paints = |output: &egui::FullOutput, color| {
             output.shapes.iter().any(|clipped| match &clipped.shape {
-                Shape::LineSegment { stroke, .. } => stroke.color == viewport::CUT,
+                Shape::LineSegment { stroke, .. } => stroke.color == color,
                 _ => false,
             })
         };
@@ -1364,7 +1369,8 @@ mod tests {
         loop {
             let output = frame(&mut app, vec![]);
             if app.studies[0].toolpath.is_some() {
-                assert!(has_preview(&output));
+                assert!(paints(&output, viewport::CUT));
+                assert!(paints(&output, viewport::HIGH_RETRACT));
                 break;
             }
             assert!(
@@ -1374,8 +1380,9 @@ mod tests {
             );
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        assert!(has_preview(&frame(&mut app, vec![])));
+        app.studies[0].view.set_orbit(true);
+        assert!(paints(&frame(&mut app, vec![]), viewport::HIGH_RETRACT));
         app.studies[0].rotate_selected(90.0);
-        assert!(!has_preview(&frame(&mut app, vec![])));
+        assert!(!paints(&frame(&mut app, vec![]), viewport::CUT));
     }
 }

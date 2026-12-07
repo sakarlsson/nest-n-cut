@@ -29,7 +29,7 @@ cargo run --locked -- example-dxf/example-1-01-Body1-f4.dxf
 
 The importer reads closed planar outlines made from lines, arcs, circles, ellipses, or 2D polylines, including bulge arcs. The workspace uses millimetres and treats unitless DXFs as millimetres. Convert splines to polylines and explode block inserts before import.
 
-After placing or nesting profiles, open **Toolpath** in the ribbon, choose a plasma preset, and click **Calculate toolpath**. The canvas shows the cut contours, numbered pierces, lead-ins, and XY travel in the plan and orbit views. **Save as preset** adds the current settings to the shared catalog. Study settings and previews are held in memory. G-code export is deferred.
+After placing or nesting profiles, open **Toolpath** in the ribbon, choose a plasma preset, and click **Calculate toolpath**. The planner finishes each part’s holes and outside contour as a group. It routes travel around already cut parts and hole slugs using **XY clearance**. Moves that need **High retract** are shown in pink, with the lift visible in orbit view. **Save as preset** adds the current settings to the shared catalog. Study settings and previews are held in memory. G-code export is deferred.
 
 ## SolidCraft import endpoint
 

@@ -6,7 +6,7 @@ use crate::{
     settings,
     study::Study,
     toolpath::{ContourKind, DEFAULT_PRESET, PlasmaSettings, Preset},
-    viewport::{CUT, LEAD_IN, MUTED, TRAVEL},
+    viewport::{CUT, HIGH_RETRACT, LEAD_IN, MUTED, TRAVEL},
 };
 
 #[derive(Default)]
@@ -176,6 +176,26 @@ impl ToolpathPanel {
                     " mm",
                     2,
                 );
+                edited |= field(
+                    ui,
+                    "XY clearance",
+                    &mut settings.xy_clearance,
+                    0.0..=100.0,
+                    " mm",
+                    2,
+                );
+                let mut high_retract = settings.resolved_high_retract();
+                if field(
+                    ui,
+                    "High retract",
+                    &mut high_retract,
+                    0.0..=1000.0,
+                    " mm",
+                    2,
+                ) {
+                    settings.high_retract_height = Some(high_retract);
+                    edited = true;
+                }
             });
         if edited {
             study.plasma_preset = None;
@@ -261,13 +281,29 @@ impl ToolpathPanel {
                 .iter()
                 .filter(|cut| cut.kind == ContourKind::Hole)
                 .count();
+            let parts = 1 + path
+                .cuts
+                .windows(2)
+                .filter(|pair| pair[0].part_index != pair[1].part_index)
+                .count();
             ui.label(
-                RichText::new(format!("{} cuts · {holes} holes", path.cuts.len())).color(MUTED),
+                RichText::new(format!(
+                    "{parts} parts · {} cuts · {holes} holes",
+                    path.cuts.len()
+                ))
+                .color(MUTED),
             );
+            ui.label(format!(
+                "{:.1} mm XY travel · {} high retracts",
+                path.travel_distance, path.high_retract_count
+            ));
             ui.horizontal_wrapped(|ui| {
                 ui.colored_label(CUT, "● Cut");
                 ui.colored_label(LEAD_IN, "● Pierce / lead-in");
                 ui.colored_label(TRAVEL, "┄ Travel (XY)");
+                if path.high_retract_count > 0 {
+                    ui.colored_label(HIGH_RETRACT, "┄ High retract");
+                }
             });
         }
     }

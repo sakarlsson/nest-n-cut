@@ -1,0 +1,702 @@
+use std::{cmp::Ordering, rc::Rc};
+
+use geo::{BoundingRect, Intersects, Line, LineString, Polygon, Rect, Relate};
+
+use super::{
+    ARC_TOLERANCE, ContourCut, ContourKind, Footprint, PlasmaSettings, Segment, Start, Toolpath,
+    TravelMode, Traverse, contour_starts, distance,
+    neighbors::Graph,
+    routing::{LoosePiece, Router, Waypoints},
+};
+use crate::geometry::{Outline, Profile, XY, xy};
+
+struct Contour {
+    owner: usize,
+    kind: ContourKind,
+    hole_index: Option<usize>,
+    ring: LineString,
+    bounds: Rect,
+    loose: LoosePiece,
+    starts: Vec<Start>,
+}
+
+impl Contour {
+    fn outward(&self, start: &Start) -> XY {
+        let edge = self.ring.0[start.edge + 1] - self.ring.0[start.edge];
+        let exterior_normal = match self.kind {
+            ContourKind::Outside => xy(-edge.y, edge.x),
+            ContourKind::Hole => xy(edge.y, -edge.x),
+        };
+        exterior_normal / edge.x.hypot(edge.y)
+    }
+
+    fn cut(&self, start: &Start) -> ContourCut {
+        let vertices = &self.ring.0[1..];
+        let contour = vertices[start.edge..]
+            .iter()
+            .chain(&vertices[..start.edge])
+            .copied()
+            .chain(std::iter::once(start.lead_in.end()))
+            .map(|to| Segment::Line { to })
+            .collect();
+        ContourCut {
+            part_index: self.owner,
+            kind: self.kind,
+            pierce: start.pierce,
+            lead_in: start.lead_in,
+            contour,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Part {
+    holes: Vec<usize>,
+    inner: Option<InnerGraph>,
+    outside: usize,
+    inserts: Vec<usize>,
+}
+
+struct InnerGraph {
+    neighbors: Graph,
+    outside_links: Vec<Vec<bool>>,
+}
+
+impl InnerGraph {
+    fn new(holes: &[usize], outside: &Contour, contours: &[Contour]) -> Self {
+        let footprints: Vec<_> = holes
+            .iter()
+            .map(|&index| {
+                let contour = &contours[index];
+                Footprint {
+                    material: Polygon::new(contour.ring.clone(), vec![]),
+                    bounds: contour.bounds,
+                }
+            })
+            .collect();
+        let outside_links = footprints
+            .iter()
+            .enumerate()
+            .map(|(hole, footprint)| {
+                outside
+                    .starts
+                    .iter()
+                    .map(|start| {
+                        let link = Line::new(footprint.bounds.center(), start.pierce);
+                        let bounds = link.bounding_rect();
+                        !footprints.iter().enumerate().any(|(other, obstacle)| {
+                            other != hole
+                                && bounds.intersects(&obstacle.bounds)
+                                && link.intersects(&obstacle.material)
+                        })
+                    })
+                    .collect()
+            })
+            .collect();
+        Self {
+            neighbors: Graph::new(&footprints),
+            outside_links,
+        }
+    }
+
+    fn linked(&self, from: usize, to: Option<usize>, outside_start: usize) -> bool {
+        match to {
+            Some(hole) => self.neighbors.linked(from, hole),
+            None => self.outside_links[from][outside_start],
+        }
+    }
+}
+
+pub(super) fn plan(
+    sheet: &Outline,
+    profiles: &[Profile],
+    footprints: &[Footprint],
+    settings: PlasmaSettings,
+) -> Result<Toolpath, String> {
+    let mut parts = Vec::with_capacity(profiles.len());
+    let mut contours = Vec::new();
+    for (owner, footprint) in footprints.iter().enumerate() {
+        let mut part = Part::default();
+        let material = &footprint.material;
+        let rings = material
+            .interiors()
+            .iter()
+            .map(|ring| (ContourKind::Hole, ring))
+            .chain(std::iter::once((ContourKind::Outside, material.exterior())));
+        for (kind, ring) in rings {
+            let starts = contour_starts(ring, &sheet.shape, footprints, owner, settings);
+            if starts.is_empty() {
+                let label = match kind {
+                    ContourKind::Hole => "a hole",
+                    ContourKind::Outside => "the outside contour",
+                };
+                return Err(format!(
+                    "{} · No room for the lead-in on {label}. Try a smaller radius or angle, or adjust the layout.",
+                    profiles[owner].name
+                ));
+            }
+            let region = Polygon::new(ring.clone(), vec![]);
+            let bounds = region.bounding_rect().expect("nonempty cut contour");
+            let index = contours.len();
+            let hole_index = (kind == ContourKind::Hole).then_some(part.holes.len());
+            match kind {
+                ContourKind::Hole => {
+                    part.holes.push(index);
+                    for (other, footprint) in footprints.iter().enumerate() {
+                        if other != owner
+                            && bounds.intersects(&footprint.bounds)
+                            && region.relate(footprint.material.exterior()).is_covers()
+                        {
+                            part.inserts.push(other);
+                        }
+                    }
+                }
+                ContourKind::Outside => part.outside = index,
+            }
+            contours.push(Contour {
+                owner,
+                kind,
+                hole_index,
+                ring: ring.clone(),
+                bounds,
+                loose: LoosePiece::new(region, settings.xy_clearance),
+                starts,
+            });
+        }
+        if !part.holes.is_empty() {
+            part.inner = Some(InnerGraph::new(
+                &part.holes,
+                &contours[part.outside],
+                &contours,
+            ));
+        }
+        parts.push(part);
+    }
+    let attempt = |waypoints| {
+        let run = |width| {
+            search(
+                &parts,
+                &contours,
+                sheet.bounds,
+                settings,
+                width,
+                waypoints,
+                PartOrder::Any,
+            )
+            .map(|state| materialize(state, &contours, sheet.bounds, settings, waypoints))
+        };
+        let first = run(12);
+        if first
+            .as_ref()
+            .is_ok_and(|path| path.high_retract_count == 0)
+        {
+            return first;
+        }
+        match (first, run(48)) {
+            (Ok(a), Ok(b)) if Score::of(&b).compare(Score::of(&a)).is_lt() => Ok(b),
+            (Ok(a), _) => Ok(a),
+            (Err(_), second) => second,
+        }
+    };
+    let prerequisites: Vec<_> = parts.iter().map(|part| part.inserts.as_slice()).collect();
+    let graph = Graph::new(footprints);
+    let guided = |order, width| {
+        search(
+            &parts,
+            &contours,
+            sheet.bounds,
+            settings,
+            width,
+            Waypoints::Bounds,
+            order,
+        )
+        .ok()
+        .map(|state| materialize(state, &contours, sheet.bounds, settings, Waypoints::Bounds))
+    };
+    if let Some(order) = graph.part_order(&prerequisites) {
+        // Prefer a complete neighbor route with ordinary travel. If the
+        // center-distance winner cannot be routed, try other graph orders.
+        if let Some(path) =
+            guided(PartOrder::Fixed(&order), 4).or_else(|| guided(PartOrder::Neighbors(&graph), 12))
+        {
+            return Ok(path);
+        }
+    }
+    let best = attempt(Waypoints::Bounds).or_else(|_| attempt(Waypoints::Detailed));
+    best.map_err(|index| {
+        let contour = &contours[index];
+        let label = match contour.kind {
+            ContourKind::Hole => "a hole",
+            ContourKind::Outside => "the outside contour",
+        };
+        format!("{} · No complete toolpath found with clearance for {label}. Adjust the layout, lead-in, or XY clearance.", profiles[contour.owner].name)
+    })
+}
+
+fn materialize(
+    state: State,
+    contours: &[Contour],
+    stock: Rect,
+    settings: PlasmaSettings,
+    waypoints: Waypoints,
+) -> Toolpath {
+    let mut steps = Vec::with_capacity(contours.len());
+    let mut step = state.step;
+    while let Some(current) = step {
+        let mut current = Rc::try_unwrap(current).expect("only the chosen path remains");
+        step = current.previous.take();
+        steps.push(current);
+    }
+    steps.reverse();
+    let mut cuts = Vec::with_capacity(steps.len());
+    let mut traverses = Vec::with_capacity(steps.len().saturating_sub(1));
+    let mut score = Score::default();
+    for index in 0..steps.len() {
+        let current = &mut steps[index];
+        let contour = &contours[current.contour];
+        let start = &contour.starts[current.start];
+        cuts.push(contour.cut(start));
+        let Some(mut travel) = current.travel.take() else {
+            continue;
+        };
+        if waypoints == Waypoints::Bounds && matches!(travel.mode, TravelMode::HighRetract { .. }) {
+            // Refine selected crossings with exactly the pieces released at
+            // this point in the program, including the preceding cut.
+            let previous = &steps[index - 1];
+            let latest = &contours[previous.contour];
+            let exit = &latest.starts[previous.start];
+            let earlier = steps[..index - 1]
+                .iter()
+                .map(|step| &contours[step.contour].loose)
+                .collect();
+            travel = Router::new(
+                stock,
+                earlier,
+                &latest.loose,
+                exit.lead_in.end(),
+                latest.outward(exit),
+                Waypoints::Detailed,
+            )
+            .route(start.pierce, settings.resolved_high_retract());
+        }
+        score.add_traverse(&travel);
+        traverses.push(travel);
+    }
+    Toolpath {
+        settings,
+        cuts,
+        traverses,
+        travel_distance: score.xy,
+        high_retract_count: score.retracts,
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Score {
+    retracts: usize,
+    inner_jumps: usize,
+    xy: f64,
+}
+
+impl Score {
+    fn of(path: &Toolpath) -> Self {
+        Self {
+            retracts: path.high_retract_count,
+            xy: path.travel_distance,
+            ..Self::default()
+        }
+    }
+
+    fn add_traverse(&mut self, travel: &Traverse) {
+        self.retracts += usize::from(matches!(travel.mode, TravelMode::HighRetract { .. }));
+        self.xy += travel
+            .points
+            .windows(2)
+            .map(|p| distance(p[0], p[1]))
+            .sum::<f64>();
+    }
+
+    fn compare(self, other: Self) -> Ordering {
+        self.retracts
+            .cmp(&other.retracts)
+            .then_with(|| self.inner_jumps.cmp(&other.inner_jumps))
+            .then_with(|| self.xy.total_cmp(&other.xy))
+    }
+}
+
+#[derive(Debug)]
+struct Step {
+    contour: usize,
+    start: usize,
+    travel: Option<Traverse>,
+    previous: Option<Rc<Step>>,
+}
+
+struct State {
+    done: Vec<bool>,
+    active: Option<usize>,
+    step: Option<Rc<Step>>,
+    score: Score,
+    departure_estimate: f64,
+}
+
+#[derive(Clone, Copy)]
+enum PartOrder<'a> {
+    Any,
+    Fixed(&'a [usize]),
+    Neighbors(&'a Graph),
+}
+
+impl State {
+    fn rank(&self) -> Score {
+        Score {
+            xy: self.score.xy + self.departure_estimate,
+            ..self.score
+        }
+    }
+
+    fn eligible(
+        &self,
+        parts: &[Part],
+        order: PartOrder<'_>,
+        previous: Option<usize>,
+    ) -> Vec<usize> {
+        let mut eligible = Vec::new();
+        let next_part = self.active.or_else(|| match order {
+            PartOrder::Fixed(order) => order
+                .iter()
+                .copied()
+                .find(|&index| !self.done[parts[index].outside]),
+            _ => None,
+        });
+        for (index, part) in parts.iter().enumerate() {
+            if self.done[part.outside]
+                || next_part.is_some_and(|next| next != index)
+                || (self.active.is_none()
+                    && matches!(order, PartOrder::Neighbors(graph)
+                    if previous.is_some_and(|from| !graph.linked(from, index))))
+                || part
+                    .inserts
+                    .iter()
+                    .any(|&insert| !self.done[parts[insert].outside])
+            {
+                continue;
+            }
+            let waiting = part.holes.iter().copied().filter(|&hole| !self.done[hole]);
+            let before = eligible.len();
+            eligible.extend(waiting);
+            if eligible.len() == before {
+                eligible.push(part.outside);
+            }
+        }
+        eligible
+    }
+
+    fn eligible_after(
+        &self,
+        index: usize,
+        contours: &[Contour],
+        parts: &[Part],
+        order: PartOrder<'_>,
+    ) -> Vec<usize> {
+        let contour = &contours[index];
+        let mut done = self.done.clone();
+        done[index] = true;
+        Self {
+            done,
+            active: contour.hole_index.map(|_| contour.owner),
+            step: None,
+            score: Score::default(),
+            departure_estimate: 0.0,
+        }
+        .eligible(parts, order, Some(contour.owner))
+    }
+}
+
+struct Choice {
+    parent: usize,
+    contour: usize,
+    start: usize,
+    lower_bound: Score,
+    departure_estimate: f64,
+    inner_jump: usize,
+    first_move_estimate: f64,
+}
+
+fn estimate_departure(contour: &Contour, start: &Start, destination: Rect) -> f64 {
+    let exit = start.lead_in.end();
+    let closest = xy(
+        exit.x.clamp(destination.min().x, destination.max().x),
+        exit.y.clamp(destination.min().y, destination.max().y),
+    );
+    estimate_to_point(exit, contour.outward(start), closest)
+}
+
+fn estimate_to_point(exit: XY, outward: XY, target: XY) -> f64 {
+    let delta = target - exit;
+    let outward_distance = delta.x * outward.x + delta.y * outward.y;
+    distance(exit, target) + 2.0 * (-outward_distance).max(0.0)
+}
+
+fn search(
+    parts: &[Part],
+    contours: &[Contour],
+    stock: Rect,
+    settings: PlasmaSettings,
+    width: usize,
+    waypoints: Waypoints,
+    order: PartOrder<'_>,
+) -> Result<State, usize> {
+    let guided = !matches!(order, PartOrder::Any);
+    let mut beam = vec![State {
+        done: vec![false; contours.len()],
+        active: None,
+        step: None,
+        score: Score::default(),
+        departure_estimate: 0.0,
+    }];
+    for _ in contours {
+        let mut choices = Vec::new();
+        let mut routers = Vec::new();
+        let mut blocked_contour = None;
+        for (parent, state) in beam.iter().enumerate() {
+            let last = state.step.as_deref();
+            let released: Vec<_> = state
+                .done
+                .iter()
+                .zip(contours)
+                .filter_map(|(&done, contour)| done.then_some(&contour.loose))
+                .collect();
+            let exit = last.map(|last| contours[last.contour].starts[last.start].lead_in.end());
+            let previous = last.map(|last| contours[last.contour].owner);
+            for index in state.eligible(parts, order, previous) {
+                blocked_contour.get_or_insert(index);
+                let contour = &contours[index];
+                if released
+                    .iter()
+                    .any(|piece| piece.blocks_cut(&contour.ring, contour.bounds, 0.0))
+                {
+                    continue;
+                }
+                let part = &parts[contour.owner];
+                let look_ahead = contour.hole_index.is_some() || guided;
+                let mut successors = if look_ahead || last.is_none() {
+                    state.eligible_after(index, contours, parts, order)
+                } else {
+                    Vec::new()
+                };
+                let terminal = contour.hole_index.is_some() && successors == [part.outside];
+                if let (Some(hole), Some(inner)) = (contour.hole_index, &part.inner)
+                    && !terminal
+                    && successors.iter().any(|&next| {
+                        contours[next]
+                            .hole_index
+                            .is_some_and(|next| inner.neighbors.linked(hole, next))
+                    })
+                {
+                    successors.retain(|&next| {
+                        contours[next]
+                            .hole_index
+                            .is_some_and(|next| inner.neighbors.linked(hole, next))
+                    });
+                }
+                let mut terminal_pierces = Vec::new();
+                if terminal {
+                    let outside = &contours[part.outside];
+                    let inner = part.inner.as_ref().unwrap();
+                    let links = &inner.outside_links[contour.hole_index.unwrap()];
+                    let has_link = links.iter().any(|&linked| linked);
+                    let onward = if guided {
+                        state.eligible_after(part.outside, contours, parts, order)
+                    } else {
+                        Vec::new()
+                    };
+                    for (start, &linked) in outside.starts.iter().zip(links) {
+                        if linked || !has_link {
+                            let bias = onward
+                                .iter()
+                                .map(|&next| {
+                                    let target = &contours[parts[contours[next].owner].outside];
+                                    estimate_departure(outside, start, target.bounds)
+                                })
+                                .reduce(f64::min)
+                                .unwrap_or(0.0);
+                            terminal_pierces.push((start.pierce, bias));
+                        }
+                    }
+                }
+                let previous_hole = last.and_then(|last| {
+                    let previous = &contours[last.contour];
+                    (previous.owner == contour.owner)
+                        .then_some(previous.hole_index)
+                        .flatten()
+                });
+                for (start, candidate) in contour.starts.iter().enumerate() {
+                    // Closing any contour returns to its entry. Budget for
+                    // departure before pruning alternative entry points.
+                    let estimate = if terminal {
+                        let exit = candidate.lead_in.end();
+                        let outward = contour.outward(candidate);
+                        terminal_pierces
+                            .iter()
+                            .map(|&(pierce, bias)| estimate_to_point(exit, outward, pierce) + bias)
+                            .fold(f64::INFINITY, f64::min)
+                    } else if successors.is_empty() {
+                        0.0
+                    } else {
+                        successors
+                            .iter()
+                            .map(|&next| {
+                                let target = if contour.kind == ContourKind::Outside && guided {
+                                    parts[contours[next].owner].outside
+                                } else {
+                                    next
+                                };
+                                estimate_departure(contour, candidate, contours[target].bounds)
+                            })
+                            .fold(f64::INFINITY, f64::min)
+                    };
+                    let departure_estimate = if look_ahead { estimate } else { 0.0 };
+                    let inner_jump = usize::from(previous_hole.is_some_and(|from| {
+                        !part
+                            .inner
+                            .as_ref()
+                            .unwrap()
+                            .linked(from, contour.hole_index, start)
+                    }));
+                    choices.push(Choice {
+                        parent,
+                        contour: index,
+                        start,
+                        lower_bound: Score {
+                            retracts: state.score.retracts,
+                            inner_jumps: state.score.inner_jumps + inner_jump,
+                            xy: state.score.xy
+                                + exit.map_or(0.0, |exit| distance(exit, candidate.pierce))
+                                + departure_estimate,
+                        },
+                        departure_estimate,
+                        inner_jump,
+                        first_move_estimate: if last.is_none() { estimate } else { 0.0 },
+                    });
+                }
+            }
+            routers.push(last.map(|last| {
+                let contour = &contours[last.contour];
+                let earlier = released
+                    .into_iter()
+                    .filter(|other| !std::ptr::eq(*other, &contour.loose))
+                    .collect();
+                Router::new(
+                    stock,
+                    earlier,
+                    &contour.loose,
+                    exit.unwrap(),
+                    contour.outward(&contour.starts[last.start]),
+                    waypoints,
+                )
+            }));
+        }
+        choices.sort_by(|a, b| {
+            a.lower_bound
+                .compare(b.lower_bound)
+                .then_with(|| a.first_move_estimate.total_cmp(&b.first_move_estimate))
+        });
+        let mut next: Vec<State> = Vec::with_capacity(width);
+        for choice in choices {
+            if next.len() == width && choice.lower_bound.compare(next[width - 1].rank()).is_gt() {
+                break;
+            }
+            let parent = &beam[choice.parent];
+            let contour = &contours[choice.contour];
+            let candidate = &contour.starts[choice.start];
+            if parent.done.iter().zip(contours).any(|(&done, released)| {
+                done && released.loose.blocks_cut(
+                    &candidate.arc,
+                    candidate.arc_bounds,
+                    ARC_TOLERANCE,
+                )
+            }) {
+                continue;
+            }
+            let mut done = parent.done.clone();
+            done[choice.contour] = true;
+            // The lower bound can also rule out a third variant of this cut set
+            // before running the more expensive visibility search.
+            if next
+                .iter()
+                .filter(|state| {
+                    state.done == done && !choice.lower_bound.compare(state.rank()).is_lt()
+                })
+                .count()
+                >= 2
+            {
+                continue;
+            }
+            let travel = routers[choice.parent]
+                .as_mut()
+                .map(|router| router.route(candidate.pierce, settings.resolved_high_retract()));
+            // A graph order is an optional shortcut. If it needs a high
+            // retract, let the unrestricted search try other orders and the
+            // detailed router refine any crossings in the selected path.
+            if guided
+                && travel
+                    .as_ref()
+                    .is_some_and(|travel| matches!(travel.mode, TravelMode::HighRetract { .. }))
+            {
+                continue;
+            }
+            let mut score = parent.score;
+            score.inner_jumps += choice.inner_jump;
+            if let Some(travel) = &travel {
+                score.add_traverse(travel);
+            }
+            let rank = Score {
+                xy: score.xy + choice.departure_estimate,
+                ..score
+            };
+            let mut same_set = next
+                .iter()
+                .enumerate()
+                .filter(|(_, state)| state.done == done);
+            let duplicate = same_set
+                .clone()
+                .find(|(_, state)| {
+                    let last = state.step.as_ref().unwrap();
+                    last.contour == choice.contour && last.start == choice.start
+                })
+                .map(|(index, _)| index);
+            let replace = duplicate.or_else(|| same_set.nth(1).map(|(index, _)| index));
+            if let Some(index) = replace {
+                if !rank.compare(next[index].rank()).is_lt() {
+                    continue;
+                }
+                next.remove(index);
+            }
+            let index = next.partition_point(|state| !state.rank().compare(rank).is_gt());
+            if index < width {
+                next.insert(
+                    index,
+                    State {
+                        done,
+                        active: (contour.kind == ContourKind::Hole).then_some(contour.owner),
+                        step: Some(Rc::new(Step {
+                            contour: choice.contour,
+                            start: choice.start,
+                            travel,
+                            previous: parent.step.clone(),
+                        })),
+                        score,
+                        departure_estimate: choice.departure_estimate,
+                    },
+                );
+                next.truncate(width);
+            }
+        }
+        if next.is_empty() {
+            return Err(blocked_contour.unwrap_or(0));
+        }
+        beam = next;
+    }
+    Ok(beam.remove(0))
+}

@@ -113,6 +113,8 @@ mod tests {
         let values = PlasmaSettings {
             kerf_width: 1.8,
             touch_calibration: -0.15,
+            xy_clearance: 2.5,
+            high_retract_height: Some(33.0),
             ..PlasmaSettings::default()
         };
         save_presets(
@@ -127,5 +129,15 @@ mod tests {
         assert_eq!(presets.len(), 1);
         assert_eq!(presets[0].name, "Shop preset");
         assert_eq!(presets[0].settings, values);
+
+        let mut legacy = serde_json::to_value(&presets).unwrap();
+        let settings = legacy[0]["settings"].as_object_mut().unwrap();
+        settings.remove("xy_clearance");
+        settings.remove("high_retract_height");
+        settings.insert("pierce_height".into(), 90.0.into());
+        fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let old = load_presets(&path).unwrap()[0].settings;
+        assert_eq!(old.xy_clearance, 1.0);
+        assert_eq!(old.resolved_high_retract(), 95.0);
     }
 }

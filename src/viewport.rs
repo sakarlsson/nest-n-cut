@@ -8,7 +8,7 @@ use eframe::egui::{
 use crate::{
     geometry::{ORIGIN, Outline, XY, bounds_of, corners, polygon, rectangle, rotate, xy},
     study::Study,
-    toolpath::{ARC_TOLERANCE, Toolpath},
+    toolpath::{ARC_TOLERANCE, Toolpath, TravelMode},
 };
 
 pub const ACCENT: Color32 = Color32::from_rgb(89, 187, 241);
@@ -16,6 +16,7 @@ pub const MUTED: Color32 = Color32::from_rgb(153, 170, 190);
 pub const CUT: Color32 = Color32::from_rgb(105, 235, 181);
 pub const LEAD_IN: Color32 = Color32::from_rgb(255, 190, 96);
 pub const TRAVEL: Color32 = Color32::from_rgb(147, 168, 206);
+pub const HIGH_RETRACT: Color32 = Color32::from_rgb(239, 140, 199);
 const CANVAS: Color32 = Color32::from_rgb(30, 40, 54);
 const GRID: Color32 = Color32::from_rgb(40, 53, 70);
 const MAJOR: Color32 = Color32::from_rgb(53, 69, 89);
@@ -364,17 +365,32 @@ pub fn show(ui: &mut Ui, study: &mut Study) -> Option<XY> {
 }
 
 fn paint_toolpath(painter: &Painter, camera: &Camera, path: &Toolpath) {
-    let traverse = Stroke::new(1.0_f32, TRAVEL);
     let cut_stroke = Stroke::new(1.8_f32, CUT);
     let entry_stroke = Stroke::new(2.0_f32, LEAD_IN);
-    for pair in path.cuts.windows(2) {
-        let exit = pair[0].lead_in.end();
-        let next = pair[1].pierce;
-        if let Some(points) = camera
-            .segment(camera.project(exit), camera.project(next))
-            .and_then(|points| clip_segment(points, painter.clip_rect()))
-        {
-            painter.extend(Shape::dashed_line(&points, traverse, 5.0, 4.0));
+    for traverse in &path.traverses {
+        let (height, stroke) = match traverse.mode {
+            TravelMode::Normal => (0.0, Stroke::new(1.0_f32, TRAVEL)),
+            TravelMode::HighRetract { height } => (height, Stroke::new(1.5_f32, HIGH_RETRACT)),
+        };
+        let dashed = |from, from_height, to, to_height| {
+            if let Some(points) = camera
+                .segment(
+                    camera.project_at(from, from_height),
+                    camera.project_at(to, to_height),
+                )
+                .and_then(|points| clip_segment(points, painter.clip_rect()))
+            {
+                painter.extend(Shape::dashed_line(&points, stroke, 5.0, 4.0));
+            }
+        };
+        for pair in traverse.points.windows(2) {
+            dashed(pair[0], height, pair[1], height);
+        }
+        if matches!(traverse.mode, TravelMode::HighRetract { .. }) {
+            let exit = traverse.points[0];
+            let pierce = *traverse.points.last().unwrap();
+            dashed(exit, path.settings.cutting_height, exit, height);
+            dashed(pierce, height, pierce, path.settings.pierce_height);
         }
     }
     for (index, cut) in path.cuts.iter().enumerate() {
