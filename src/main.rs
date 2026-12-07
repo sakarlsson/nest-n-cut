@@ -15,6 +15,7 @@ use std::path::PathBuf;
 use eframe::egui;
 
 const USAGE: &str = "Usage: nest-n-cut [--port PORT] [--inbox DIRECTORY] [FILE.dxf ...]";
+const APP_ID: &str = "io.github.sakarlsson.NestAndCut";
 
 fn invalid_usage() -> ! {
     eprintln!("{USAGE}");
@@ -52,9 +53,15 @@ fn main() -> eframe::Result {
             _ => paths.push(PathBuf::from(arg)),
         }
     }
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!(
+        "../assets/io.github.sakarlsson.NestAndCut.png"
+    ))
+    .expect("embedded app icon is a valid PNG");
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Nest & Cut")
+            .with_app_id(APP_ID)
+            .with_icon(icon)
             .with_inner_size([1250.0, 820.0])
             .with_min_inner_size([880.0, 560.0]),
         ..Default::default()

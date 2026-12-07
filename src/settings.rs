@@ -83,7 +83,9 @@ mod tests {
     fn settings_survive_reload_with_defaults_for_missing_fields() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("nest-n-cut/nesting.json");
-        assert_eq!(load(&path).unwrap(), NestSettings::default());
+        let defaults = load(&path).unwrap();
+        assert_eq!(defaults, NestSettings::default());
+        assert_eq!((defaults.gap, defaults.margin), (12.0, 6.0));
 
         let settings = NestSettings {
             algorithm: Algorithm::EdgeGuided,
@@ -114,6 +116,7 @@ mod tests {
             kerf_width: 1.8,
             touch_calibration: -0.15,
             xy_clearance: 2.5,
+            travel_retract_height: Some(11.0),
             high_retract_height: Some(33.0),
             ..PlasmaSettings::default()
         };
@@ -133,11 +136,26 @@ mod tests {
         let mut legacy = serde_json::to_value(&presets).unwrap();
         let settings = legacy[0]["settings"].as_object_mut().unwrap();
         settings.remove("xy_clearance");
+        settings.remove("travel_retract_height");
         settings.remove("high_retract_height");
+        fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let old = load_presets(&path).unwrap()[0].settings;
+        assert_eq!(old.xy_clearance, 6.0);
+        assert_eq!(old.resolved_travel_retract(), 7.3);
+
+        let settings = legacy[0]["settings"].as_object_mut().unwrap();
         settings.insert("pierce_height".into(), 90.0.into());
         fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
         let old = load_presets(&path).unwrap()[0].settings;
-        assert_eq!(old.xy_clearance, 1.0);
+        assert_eq!(old.resolved_travel_retract(), 90.0);
         assert_eq!(old.resolved_high_retract(), 95.0);
+
+        let settings = legacy[0]["settings"].as_object_mut().unwrap();
+        settings.insert("pierce_height".into(), 4.0.into());
+        settings.insert("high_retract_height".into(), 6.0.into());
+        fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let old = load_presets(&path).unwrap()[0].settings;
+        assert_eq!(old.resolved_travel_retract(), 5.0);
+        assert_eq!(old.resolved_high_retract(), 6.0);
     }
 }

@@ -17,6 +17,7 @@ pub const CUT: Color32 = Color32::from_rgb(105, 235, 181);
 pub const LEAD_IN: Color32 = Color32::from_rgb(255, 190, 96);
 pub const TRAVEL: Color32 = Color32::from_rgb(147, 168, 206);
 pub const HIGH_RETRACT: Color32 = Color32::from_rgb(239, 140, 199);
+pub const SPACING_WARNING: Color32 = Color32::from_rgb(255, 155, 110);
 const CANVAS: Color32 = Color32::from_rgb(30, 40, 54);
 const GRID: Color32 = Color32::from_rgb(40, 53, 70);
 const MAJOR: Color32 = Color32::from_rgb(53, 69, 89);
@@ -77,6 +78,10 @@ impl Default for View {
 }
 
 impl View {
+    pub fn moving_parts(&self) -> bool {
+        matches!(self.gesture, Gesture::Move { .. })
+    }
+
     pub fn request_fit(&mut self) {
         self.fit = true;
     }
@@ -309,6 +314,7 @@ pub fn show(ui: &mut Ui, study: &mut Study) -> Option<XY> {
         let start = ui.input(|input| input.pointer.press_origin()).or(pointer);
         edit(ui, &response, study, &camera, start, pointer);
     }
+    study.refresh_spacing(ui.ctx());
 
     painter.rect_filled(rect, 0.0, CANVAS);
     paint_grid(&painter, &camera, rect);
@@ -322,7 +328,9 @@ pub fn show(ui: &mut Ui, study: &mut Study) -> Option<XY> {
     );
     for (index, part) in study.parts.iter().enumerate() {
         let selected = study.selected.contains(&index);
-        let stroke = if selected {
+        let stroke = if study.has_spacing_conflict(index) {
+            Stroke::new(2.4_f32, SPACING_WARNING)
+        } else if selected {
             Stroke::new(2.0_f32, ACCENT)
         } else {
             Stroke::new(1.35_f32, PART)
@@ -368,9 +376,10 @@ fn paint_toolpath(painter: &Painter, camera: &Camera, path: &Toolpath) {
     let cut_stroke = Stroke::new(1.8_f32, CUT);
     let entry_stroke = Stroke::new(2.0_f32, LEAD_IN);
     for traverse in &path.traverses {
-        let (height, stroke) = match traverse.mode {
-            TravelMode::Normal => (0.0, Stroke::new(1.0_f32, TRAVEL)),
-            TravelMode::HighRetract { height } => (height, Stroke::new(1.5_f32, HIGH_RETRACT)),
+        let height = traverse.mode.height(path.settings);
+        let stroke = match traverse.mode {
+            TravelMode::Normal => Stroke::new(1.0_f32, TRAVEL),
+            TravelMode::HighRetract { .. } => Stroke::new(1.5_f32, HIGH_RETRACT),
         };
         let dashed = |from, from_height, to, to_height| {
             if let Some(points) = camera
@@ -386,12 +395,10 @@ fn paint_toolpath(painter: &Painter, camera: &Camera, path: &Toolpath) {
         for pair in traverse.points.windows(2) {
             dashed(pair[0], height, pair[1], height);
         }
-        if matches!(traverse.mode, TravelMode::HighRetract { .. }) {
-            let exit = traverse.points[0];
-            let pierce = *traverse.points.last().unwrap();
-            dashed(exit, path.settings.cutting_height, exit, height);
-            dashed(pierce, height, pierce, path.settings.pierce_height);
-        }
+        let exit = traverse.points[0];
+        let pierce = *traverse.points.last().unwrap();
+        dashed(exit, path.settings.cutting_height, exit, height);
+        dashed(pierce, height, pierce, path.settings.pierce_height);
     }
     for (index, cut) in path.cuts.iter().enumerate() {
         let cutting = path.settings.cutting_height;
@@ -777,7 +784,10 @@ fn paint_axes(painter: &Painter, view: &View, rect: Rect) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::geometry::Profile;
+    use crate::{
+        geometry::Profile,
+        toolpath::{PlasmaSettings, plan},
+    };
 
     fn viewport_frame(
         ctx: &egui::Context,
@@ -797,6 +807,69 @@ mod tests {
                     show(ui, study);
                 });
         });
+    }
+
+    #[test]
+    fn normal_travel_renders_the_lift_and_descent_at_the_configured_height() {
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+        let mut view = View {
+            target: xy(50.0, 50.0),
+            scale: 4.0,
+            ..Default::default()
+        };
+        view.set_orbit(true);
+        let camera = view.camera(rect);
+        let sheet = Outline::new(rectangle(ORIGIN, xy(100.0, 100.0)));
+        let parts = [
+            Profile::new("Left", rectangle(xy(20.0, 30.0), xy(40.0, 50.0))),
+            Profile::new("Right", rectangle(xy(60.0, 30.0), xy(80.0, 50.0))),
+        ];
+        let settings = PlasmaSettings {
+            travel_retract_height: Some(12.0),
+            ..Default::default()
+        };
+        let path = plan(&sheet, &parts, settings).unwrap();
+        let [travel] = path.traverses.as_slice() else {
+            panic!("Expected one traverse between two cuts");
+        };
+        assert_eq!(travel.mode, TravelMode::Normal);
+
+        let ctx = egui::Context::default();
+        let output = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(rect),
+                ..Default::default()
+            },
+            |ctx| {
+                paint_toolpath(
+                    &ctx.layer_painter(egui::LayerId::background()),
+                    &camera,
+                    &path,
+                );
+            },
+        );
+        let exit = travel.points[0];
+        let pierce = *travel.points.last().unwrap();
+        let painted_starts = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                Shape::LineSegment { points, stroke } if stroke.color == TRAVEL => Some(points[0]),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        for (point, height) in [
+            (exit, settings.cutting_height),
+            (exit, 12.0),
+            (pierce, 12.0),
+        ] {
+            let expected = camera.project_at(point, height).screen(camera.center);
+            assert!(
+                painted_starts
+                    .iter()
+                    .any(|point| point.distance(expected) < 0.1)
+            );
+        }
     }
 
     #[test]
@@ -950,5 +1023,42 @@ mod tests {
         frame(&mut study, vec![press(end, false)]);
         assert_eq!(study.sheet.bounds.min(), xy(20.0, 20.0));
         assert_eq!(study.sheet.bounds.max(), xy(260.0, 140.0));
+    }
+
+    #[test]
+    fn dropping_a_profile_updates_the_clearance_warning() {
+        let ctx = egui::Context::default();
+        let mut study = Study::new(1, "Study".into());
+        study.append(vec![
+            Profile::new("Left", rectangle(xy(130.0, 95.0), xy(150.0, 115.0))),
+            Profile::new("Right", rectangle(xy(180.0, 95.0), xy(200.0, 115.0))),
+        ]);
+        study.selected.clear();
+        let canvas = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+        viewport_frame(&ctx, &mut study, canvas, vec![]);
+        let camera = study.view.camera(canvas);
+        let mut drag = |from, to| {
+            let from = camera.screen(from).unwrap();
+            let to = camera.screen(to).unwrap();
+            let press = |pos, pressed| egui::Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            for events in [
+                vec![egui::Event::PointerMoved(from), press(from, true)],
+                vec![egui::Event::PointerMoved(to)],
+                vec![press(to, false)],
+            ] {
+                viewport_frame(&ctx, &mut study, canvas, events);
+            }
+            study.spacing_warning().is_some()
+                && study.has_spacing_conflict(0)
+                && study.has_spacing_conflict(1)
+        };
+        assert!(drag(xy(190.0, 105.0), xy(164.0, 105.0)));
+        assert!(!drag(xy(164.0, 105.0), xy(190.0, 105.0)));
+        assert!(study.spacing_warning().is_none());
     }
 }

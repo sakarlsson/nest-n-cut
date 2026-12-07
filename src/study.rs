@@ -10,7 +10,7 @@ use geo::Rect;
 use crate::{
     geometry::{ORIGIN, Outline, Profile, XY, rectangle, rotate, union, xy},
     nesting::{NestResult, NestSettings, nest},
-    toolpath::{self, DEFAULT_PRESET, PlasmaSettings, Toolpath},
+    toolpath::{self, DEFAULT_PRESET, PlasmaSettings, SpacingCheck, Toolpath},
     viewport::View,
 };
 
@@ -28,6 +28,7 @@ pub struct Study {
     pub toolpath: Option<Toolpath>,
     pub toolpath_error: Option<String>,
     toolpath_work: Option<ToolpathWork>,
+    spacing: Option<SpacingCheck>,
 }
 
 struct ToolpathWork {
@@ -51,6 +52,7 @@ impl Study {
             toolpath: None,
             toolpath_error: None,
             toolpath_work: None,
+            spacing: None,
         }
     }
 
@@ -164,6 +166,7 @@ impl Study {
         match receiver.try_recv() {
             Ok(result) => {
                 self.parts = result.profiles;
+                self.spacing = None;
                 self.selected.clear();
                 let total = self.parts.len();
                 self.status = if result.placed == total {
@@ -190,6 +193,7 @@ impl Study {
     }
 
     pub fn invalidate_toolpath(&mut self) {
+        self.spacing = None;
         self.toolpath_error = None;
         let had_preview = self.toolpath.take().is_some();
         if let Some(work) = &mut self.toolpath_work {
@@ -198,6 +202,23 @@ impl Study {
         if had_preview {
             self.status = "Calculate the toolpath again to preview your changes".into();
         }
+    }
+
+    pub fn refresh_spacing(&mut self, ctx: &egui::Context) {
+        if self.spacing.is_none() && self.nesting.is_none() && !self.view.moving_parts() {
+            self.spacing = Some(toolpath::check_spacing(&self.parts, self.plasma));
+            ctx.request_repaint();
+        }
+    }
+
+    pub fn spacing_warning(&self) -> Option<&str> {
+        self.spacing.as_ref()?.first_warning.as_deref()
+    }
+
+    pub fn has_spacing_conflict(&self, index: usize) -> bool {
+        self.spacing
+            .as_ref()
+            .is_some_and(|check| check.affected.contains(&index))
     }
 
     pub fn planning_toolpath(&self) -> bool {

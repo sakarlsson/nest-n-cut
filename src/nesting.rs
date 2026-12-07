@@ -3,7 +3,7 @@ use geo::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::geometry::{Outline, Profile, XY, rotate, xy};
+use crate::geometry::{DEFAULT_NOZZLE_DIAMETER, Outline, Profile, XY, rotate, xy};
 
 const EPSILON: f64 = 1e-7;
 const QUARTER_TURNS: [f64; 4] = [0.0, 90.0, 180.0, 270.0];
@@ -48,8 +48,8 @@ impl Default for NestSettings {
     fn default() -> Self {
         Self {
             algorithm: Algorithm::BottomLeft,
-            gap: 3.0,
-            margin: 5.0,
+            gap: DEFAULT_NOZZLE_DIAMETER,
+            margin: DEFAULT_NOZZLE_DIAMETER / 2.0,
         }
     }
 }
@@ -273,7 +273,7 @@ mod tests {
         assert_eq!(result.profiles[0].angle, 90.0);
         let placed = footprint(&result.profiles[0]);
         assert!(sheet.shape.relate(&placed).is_covers());
-        assert!(Euclidean.distance(sheet.shape.exterior(), placed.exterior()) >= 5.0 - EPSILON);
+        assert!(Euclidean.distance(sheet.shape.exterior(), placed.exterior()) >= 6.0 - EPSILON);
         assert!(result.profiles[1].bounds().min().x > sheet.bounds.max().x);
     }
 
@@ -295,6 +295,7 @@ mod tests {
             &sheet,
             vec![bar.clone(), bar],
             NestSettings {
+                gap: 3.0,
                 margin: 2.0,
                 ..Default::default()
             },

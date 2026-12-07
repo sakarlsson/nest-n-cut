@@ -8,7 +8,7 @@ use geo::{
 use super::{TravelMode, Traverse, distance};
 use crate::geometry::{XY, xy};
 
-const EPSILON: f64 = 1e-7;
+pub(super) const EPSILON: f64 = 1e-7;
 const ROUTING_MARGIN: f64 = 0.02;
 
 pub(super) struct LoosePiece {

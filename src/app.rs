@@ -540,8 +540,14 @@ impl App {
                     if study.nesting.is_some() || study.planning_toolpath() {
                         ui.spinner();
                     }
-                    ui.add(egui::Label::new(RichText::new(&study.status).size(12.0)).truncate())
-                        .on_hover_text(&study.status);
+                    let warning = study.spacing_warning();
+                    let message = warning.unwrap_or(&study.status);
+                    let mut status = RichText::new(message).size(12.0);
+                    if warning.is_some() {
+                        status = status.color(viewport::SPACING_WARNING);
+                    }
+                    ui.add(egui::Label::new(status).truncate())
+                        .on_hover_text(message);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         match &self.api_address {
                             Ok(address) => ui.label(
@@ -712,7 +718,7 @@ fn nesting_task_contents(
     task_body(ui, |ui| {
         task_study_name(ui, &study.name);
         task_inputs(ui, |ui| {
-            task_field(ui, "Algorithm", |ui, width| {
+            task_field(ui, "Algorithm", None, |ui, width| {
                 egui::ComboBox::from_id_salt("nesting-algorithm")
                     .width(width)
                     .selected_text(settings.algorithm.label())
@@ -734,7 +740,7 @@ fn nesting_task_contents(
                 ("Part gap", &mut settings.gap),
                 ("Edge margin", &mut settings.margin),
             ] {
-                task_field(ui, label, |ui, width| {
+                task_field(ui, label, None, |ui, width| {
                     ui.add_sized(
                         [width, 30.0],
                         DragValue::new(distance)
@@ -808,21 +814,27 @@ pub(crate) fn task_footer(
 pub(crate) fn task_field(
     ui: &mut Ui,
     label: &str,
+    help: Option<&dyn Fn(&mut Ui)>,
     field: impl FnOnce(&mut Ui, f32) -> egui::Response,
 ) -> egui::Response {
     ui.horizontal(|ui| {
-        let label = ui
+        let label_response = ui
             .allocate_ui_with_layout(
                 vec2(110.0, 30.0),
                 Layout::left_to_right(Align::Center),
                 |ui| {
                     ui.set_min_width(110.0);
                     ui.add(egui::Label::new(label).truncate())
-                        .on_hover_text(label)
                 },
             )
             .inner;
-        field(ui, ui.available_width()).labelled_by(label.id)
+        let field = field(ui, ui.available_width()).labelled_by(label_response.id);
+        if let Some(help) = help {
+            field.union(label_response).on_hover_ui(help)
+        } else {
+            label_response.on_hover_text(label);
+            field
+        }
     })
     .inner
 }
@@ -1379,6 +1391,7 @@ mod tests {
         let study = &mut app.studies[0];
         study.sheet = crate::geometry::Outline::new(rectangle(xy(0.0, 0.0), xy(55.0, 30.0)));
         study.plasma.kerf_width = 0.0;
+        study.plasma.xy_clearance = 1.0;
         study.append(vec![
             Profile::new("Left", rectangle(xy(7.0, 0.75), xy(27.0, 29.25))),
             Profile::new("Right", rectangle(xy(28.5, 0.75), xy(48.5, 29.25))),
@@ -1434,23 +1447,23 @@ mod tests {
         let moved = frame(&mut app, vec![]);
         assert!(visible_label(&moved, "Toolpath Planner").unwrap().x < title.x - 100.0);
         assert!(visible_label(&moved, "High retract").is_none());
-        let field = visible_label(&moved, "Kerf width").unwrap();
-        let footer = visible_label(&moved, "Calculate toolpath").unwrap();
-        frame(&mut app, vec![egui::Event::PointerMoved(field)]);
-        frame(
-            &mut app,
-            vec![egui::Event::MouseWheel {
-                unit: egui::MouseWheelUnit::Point,
-                delta: vec2(0.0, -850.0),
-                modifiers: egui::Modifiers::NONE,
-            }],
-        );
-        let mut scrolled = frame(&mut app, vec![]);
-        for _ in 0..15 {
-            scrolled = frame(&mut app, vec![]);
+        assert!(visible_label(&moved, "Kerf width").is_some());
+        for (tab, field) in [
+            ("Lead-in", "Lead-in radius"),
+            ("Piercing", "Pierce height"),
+            ("Travel", "Travel retract"),
+        ] {
+            click_label(&mut app, tab);
+            let switched = frame(&mut app, vec![]);
+            assert!(visible_label(&switched, field).is_some());
+            assert!(visible_label(&switched, "Kerf width").is_none());
+            assert!(visible_label(&switched, "Calculate toolpath").is_some());
         }
-        assert!(visible_label(&scrolled, "High retract").is_some());
-        assert_eq!(visible_label(&scrolled, "Calculate toolpath"), Some(footer));
+        let travel = frame(&mut app, vec![]);
+        assert!(visible_label(&travel, "High retract").is_some());
+        assert!(visible_label(&travel, "7.30 mm").is_some());
+        click_label(&mut app, "Cut");
+        assert!(visible_label(&frame(&mut app, vec![]), "Kerf width").is_some());
         click_label(&mut app, "Calculate toolpath");
         let paints = |output: &egui::FullOutput, color| {
             output.shapes.iter().any(|clipped| match &clipped.shape {

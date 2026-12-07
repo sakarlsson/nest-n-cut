@@ -1,10 +1,12 @@
+use std::collections::BTreeSet;
+
 use geo::{
-    BoundingRect, Buffer, Intersects, Line, LineString, MapCoords, Orient, Point, Polygon, Rect,
-    Relate, Validation, orient::Direction,
+    BoundingRect, Buffer, Distance, Euclidean, Intersects, Line, LineString, MapCoords, Orient,
+    Point, Polygon, Rect, Relate, Validation, orient::Direction,
 };
 use serde::{Deserialize, Serialize};
 
-use crate::geometry::{Outline, Profile, XY, rotate, xy};
+use crate::geometry::{DEFAULT_NOZZLE_DIAMETER, Outline, Profile, XY, rotate, xy};
 
 mod neighbors;
 mod routing;
@@ -14,7 +16,7 @@ pub const DEFAULT_PRESET: &str = "3 mm Mild Steel";
 pub const ARC_TOLERANCE: f64 = 0.01;
 
 fn default_xy_clearance() -> f64 {
-    1.0
+    DEFAULT_NOZZLE_DIAMETER / 2.0
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
@@ -30,6 +32,8 @@ pub struct PlasmaSettings {
     pub cutting_height: f64,
     #[serde(default = "default_xy_clearance")]
     pub xy_clearance: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub travel_retract_height: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub high_retract_height: Option<f64>,
 }
@@ -47,15 +51,30 @@ impl Default for PlasmaSettings {
             touch_calibration: -0.2,
             cutting_height: 1.5,
             xy_clearance: default_xy_clearance(),
+            travel_retract_height: None,
             high_retract_height: None,
         }
     }
 }
 
 impl PlasmaSettings {
+    pub fn resolved_travel_retract(self) -> f64 {
+        self.travel_retract_height.unwrap_or_else(|| {
+            let default = 7.3_f64.max(self.pierce_height);
+            if let Some(high) = self.high_retract_height
+                && default >= high
+            {
+                // Older presets could set a high retract below the new default.
+                self.pierce_height.midpoint(high).min(high.next_down())
+            } else {
+                default
+            }
+        })
+    }
+
     pub fn resolved_high_retract(self) -> f64 {
         self.high_retract_height
-            .unwrap_or_else(|| 25.0_f64.max(self.pierce_height + 5.0))
+            .unwrap_or_else(|| (self.resolved_travel_retract() + 5.0).clamp(25.0, 1000.0))
     }
 
     pub fn validate(self) -> Result<(), String> {
@@ -70,6 +89,11 @@ impl PlasmaSettings {
             (self.touch_calibration, -100.0..=100.0, "Touch calibration"),
             (self.cutting_height, 0.0..=100.0, "Cutting height"),
             (self.xy_clearance, 0.0..=100.0, "XY clearance"),
+            (
+                self.resolved_travel_retract(),
+                0.0..=1000.0,
+                "Travel retract",
+            ),
             (self.resolved_high_retract(), 0.0..=1000.0, "High retract"),
         ] {
             if !range.contains(&value) {
@@ -86,8 +110,11 @@ impl PlasmaSettings {
         if self.pierce_height < self.cutting_height {
             return Err("Pierce height must be at or above cutting height".into());
         }
-        if self.resolved_high_retract() <= self.pierce_height {
-            return Err("High retract must be above pierce height".into());
+        if self.resolved_travel_retract() < self.pierce_height {
+            return Err("Travel retract must be at or above pierce height".into());
+        }
+        if self.resolved_high_retract() <= self.resolved_travel_retract() {
+            return Err("High retract must be above travel retract".into());
         }
         Ok(())
     }
@@ -158,6 +185,15 @@ pub enum TravelMode {
     HighRetract { height: f64 },
 }
 
+impl TravelMode {
+    pub fn height(self, settings: PlasmaSettings) -> f64 {
+        match self {
+            Self::Normal => settings.resolved_travel_retract(),
+            Self::HighRetract { height } => height,
+        }
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub struct Traverse {
     /// Includes the previous cut's exit and the next pierce.
@@ -185,6 +221,73 @@ struct Footprint {
     bounds: Rect,
 }
 
+#[derive(Default)]
+pub struct SpacingCheck {
+    pub affected: BTreeSet<usize>,
+    pub first_warning: Option<String>,
+}
+
+pub fn check_spacing(parts: &[Profile], settings: PlasmaSettings) -> SpacingCheck {
+    let mut check = SpacingCheck::default();
+    if parts.len() < 2 || settings.validate().is_err() {
+        return check;
+    }
+
+    let mut footprints = Vec::<(usize, Footprint)>::new();
+    for (index, part) in parts.iter().enumerate() {
+        let Ok(current) = footprint(part, settings.kerf_width / 2.0) else {
+            continue;
+        };
+        for (other_index, other) in &footprints {
+            if let Some(gap) = obstructed_gap(&current, other, settings.xy_clearance) {
+                check.affected.extend([*other_index, index]);
+                check.first_warning.get_or_insert_with(|| {
+                    spacing_message(parts, *other_index, index, gap, settings.xy_clearance)
+                });
+            }
+        }
+        footprints.push((index, current));
+    }
+    check
+}
+
+fn footprint(part: &Profile, offset: f64) -> Result<Footprint, String> {
+    let nominal = part.outline.shape.map_coords(|point| part.transform(point));
+    let material = compensated(nominal, offset)?;
+    let bounds = material.bounding_rect().expect("nonempty cut footprint");
+    Ok(Footprint { material, bounds })
+}
+
+fn obstructed_gap(a: &Footprint, b: &Footprint, clearance: f64) -> Option<f64> {
+    let limit = clearance + routing::EPSILON;
+    let margin = xy(limit, limit);
+    let nearby = Rect::new(a.bounds.min() - margin, a.bounds.max() + margin);
+    if !nearby.intersects(&b.bounds) {
+        return None;
+    }
+    let gap = Euclidean.distance(&a.material, &b.material);
+    // Whichever outside contour is cut first leaves a loose piece that blocks
+    // the other cut. For a profile inside a hole, the insert must be cut first.
+    (gap <= limit).then_some(gap)
+}
+
+fn spacing_message(parts: &[Profile], a: usize, b: usize, gap: f64, clearance: f64) -> String {
+    let pair = format!(
+        "Profiles {} ({}) and {} ({})",
+        a + 1,
+        parts[a].name,
+        b + 1,
+        parts[b].name,
+    );
+    if gap == 0.0 {
+        format!("{pair} overlap or leave too little room for the kerf")
+    } else {
+        format!(
+            "{pair} are too close · {gap:.2} mm between cuts, with {clearance:.2} mm XY clearance"
+        )
+    }
+}
+
 pub fn plan(
     sheet: &Outline,
     parts: &[Profile],
@@ -197,28 +300,26 @@ pub fn plan(
     let offset = settings.kerf_width / 2.0;
     let mut footprints: Vec<Footprint> = Vec::with_capacity(parts.len());
     for (index, part) in parts.iter().enumerate() {
-        let nominal = part.outline.shape.map_coords(|point| part.transform(point));
-        let material =
-            compensated(nominal, offset).map_err(|error| format!("{} · {error}", part.name))?;
-        if !sheet.shape.relate(&material).is_covers() {
+        let current =
+            footprint(part, offset).map_err(|error| format!("{} · {error}", part.name))?;
+        if !sheet.shape.relate(&current.material).is_covers() {
             return Err(format!(
                 "{} · Place the profile and kerf offset inside the sheet",
                 part.name
             ));
         }
-        let bounds = material.bounding_rect().expect("nonempty cut footprint");
         for (other_index, other) in footprints.iter().enumerate() {
-            if bounds.intersects(&other.bounds) && material.intersects(&other.material) {
-                return Err(format!(
-                    "Profiles {} ({}) and {} ({}) overlap or leave too little room for the kerf",
-                    other_index + 1,
-                    parts[other_index].name,
-                    index + 1,
-                    part.name,
+            if let Some(gap) = obstructed_gap(&current, other, settings.xy_clearance) {
+                return Err(spacing_message(
+                    parts,
+                    other_index,
+                    index,
+                    gap,
+                    settings.xy_clearance,
                 ));
             }
         }
-        footprints.push(Footprint { material, bounds });
+        footprints.push(current);
     }
 
     sequence::plan(sheet, parts, &footprints, settings)
@@ -566,12 +667,17 @@ mod tests {
             Profile::new("Left", rectangle(xy(8.0, 10.0), xy(28.0, 30.0))),
             Profile::new("Right", rectangle(xy(30.0, 10.0), xy(50.0, 30.0))),
         ];
-        let error = plan(&sheet(70.0), &parts, PlasmaSettings::default()).unwrap_err();
-        assert!(error.contains("No complete toolpath found with clearance"));
+        let defaults = PlasmaSettings::default();
+        let check = check_spacing(&parts, defaults);
+        assert_eq!(check.affected, BTreeSet::from([0, 1]));
+        let warning = check.first_warning.unwrap();
+        assert!(warning.contains("0.60 mm between cuts, with 6.00 mm XY clearance"));
+        assert_eq!(plan(&sheet(70.0), &parts, defaults).unwrap_err(), warning);
         let settings = PlasmaSettings {
             xy_clearance: 0.0,
-            ..Default::default()
+            ..defaults
         };
+        assert!(check_spacing(&parts, settings).first_warning.is_none());
         assert!(plan(&sheet(70.0), &parts, settings).is_ok());
     }
 
@@ -584,6 +690,7 @@ mod tests {
         ];
         let settings = PlasmaSettings {
             kerf_width: 0.0,
+            xy_clearance: 1.0,
             high_retract_height: Some(33.0),
             ..Default::default()
         };
@@ -707,8 +814,12 @@ mod tests {
         let part = dxf_profiles("Sample", &mut dxf).unwrap().remove(0);
         let bounds = part.outline.bounds;
         let size = xy(bounds.width(), bounds.height());
-        let settings = PlasmaSettings::default();
-        for gap in [3.0, 6.0] {
+        let defaults = PlasmaSettings::default();
+        let tight_layout = PlasmaSettings {
+            xy_clearance: 1.0,
+            ..defaults
+        };
+        for (gap, settings) in [(3.0, tight_layout), (6.0, tight_layout), (12.0, defaults)] {
             let pitch = size + xy(gap, gap);
             let parts: Vec<_> = (0..8)
                 .map(|index| {

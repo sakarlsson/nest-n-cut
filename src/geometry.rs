@@ -7,6 +7,7 @@ use geo::{
 
 pub type XY = Coord<f64>;
 pub const ORIGIN: XY = XY { x: 0.0, y: 0.0 };
+pub const DEFAULT_NOZZLE_DIAMETER: f64 = 12.0;
 
 pub fn xy(x: f64, y: f64) -> XY {
     XY { x, y }

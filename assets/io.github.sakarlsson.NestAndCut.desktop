@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Nest & Cut
+Comment=Nest DXF profiles and plan plasma toolpaths
+Exec=nest-n-cut
+Icon=io.github.sakarlsson.NestAndCut
+StartupWMClass=io.github.sakarlsson.NestAndCut
+Terminal=false
+Categories=Graphics;
+Keywords=DXF;Nesting;Plasma;
