@@ -17,6 +17,7 @@ use crate::{
     nesting::{Algorithm, MAX_SPACING, NestSettings},
     settings,
     study::{Study, paste_parts},
+    toolpath_panel::ToolpathPanel,
     viewport::{self, ACCENT, MUTED, Tool},
 };
 
@@ -37,6 +38,7 @@ pub struct App {
     nest_settings: NestSettings,
     settings_path: Option<PathBuf>,
     settings_error: Option<String>,
+    toolpath_panel: ToolpathPanel,
 }
 
 impl App {
@@ -72,6 +74,7 @@ impl App {
             nest_settings,
             settings_path,
             settings_error,
+            toolpath_panel: ToolpathPanel::new(),
         };
         app.import_files(paths);
         if let Some(directory) = inbox
@@ -215,7 +218,7 @@ impl App {
                 }
             });
             ribbon_separator(ui);
-            ribbon_group(ui, "Sheet", 150.0, |ui| {
+            ribbon_group(ui, "Sheet", 140.0, |ui| {
                 if command(
                     ui,
                     Icon::Rectangle,
@@ -251,6 +254,9 @@ impl App {
                     self.nest_panel_open,
                 ) {
                     self.nest_panel_open = !self.nest_panel_open;
+                    if self.nest_panel_open {
+                        self.toolpath_panel.open = false;
+                    }
                 }
                 if command(
                     ui,
@@ -291,6 +297,22 @@ impl App {
                     false,
                 ) {
                     edit = Some(Edit::Paste);
+                }
+            });
+            ribbon_separator(ui);
+            ribbon_group(ui, "Cutting", 74.0, |ui| {
+                if command(
+                    ui,
+                    Icon::Toolpath,
+                    "Toolpath",
+                    "Open Toolpath Planner",
+                    true,
+                    self.toolpath_panel.open,
+                ) {
+                    self.toolpath_panel.open = !self.toolpath_panel.open;
+                    if self.toolpath_panel.open {
+                        self.nest_panel_open = false;
+                    }
                 }
             });
             ribbon_separator(ui);
@@ -494,6 +516,7 @@ impl App {
         }
         for study in &mut self.studies {
             study.poll_nest();
+            study.poll_toolpath();
         }
 
         let paths: Vec<_> = ctx.input(|input| {
@@ -530,7 +553,7 @@ impl App {
             .show(ctx, |ui| {
                 let study = &self.studies[self.active];
                 ui.horizontal(|ui| {
-                    if study.nesting.is_some() {
+                    if study.nesting.is_some() || study.planning_toolpath() {
                         ui.spinner();
                     }
                     ui.add(egui::Label::new(RichText::new(&study.status).size(12.0)).truncate())
@@ -574,6 +597,8 @@ impl App {
             .rect;
 
         self.nesting_panel(ctx, canvas);
+        self.toolpath_panel
+            .show(ctx, canvas, &mut self.studies[self.active]);
         self.shortcuts(ctx, pointer);
     }
 }
@@ -822,6 +847,7 @@ fn sidebar(ui: &mut Ui, study: &mut Study) {
                     | value(ui, "Center Y", &mut part.position.y, -1e9..=1e9, " mm")
                     | value(ui, "Angle", &mut part.angle, -360.0..=360.0, "°");
                 if changed {
+                    study.invalidate_toolpath();
                     study.status = "Updated profile transform".into();
                 }
             });
@@ -976,6 +1002,7 @@ enum Icon {
     Rectangle,
     Polygon,
     Nest,
+    Toolpath,
     Rotate,
     Cut,
     Copy,
@@ -1034,6 +1061,18 @@ impl Icon {
                 box_at(-8.0, -8.0, 16.0, 16.0);
                 box_at(-4.5, 0.0, 3.0, 4.5);
                 box_at(1.5, -4.5, 3.0, 9.0);
+            }
+            Self::Toolpath => {
+                circle(-6.0, 5.0, 1.5);
+                line(&[
+                    (-3.0, 5.0),
+                    (3.0, 5.0),
+                    (7.0, 1.0),
+                    (7.0, -4.0),
+                    (3.0, -7.0),
+                    (-6.0, -7.0),
+                ]);
+                line(&[(-2.0, -10.0), (-6.0, -7.0), (-2.0, -4.0)]);
             }
             Self::Rotate => {
                 line(&[
@@ -1139,6 +1178,7 @@ mod tests {
             nest_settings: NestSettings::default(),
             settings_path: None,
             settings_error: None,
+            toolpath_panel: ToolpathPanel::default(),
         }
     }
 
@@ -1264,5 +1304,78 @@ mod tests {
         assert!(text_position(&reopened, "Auto nest").x < title.x - 400.0);
         click(&mut app, text_position(&reopened, "×"));
         assert!(!app.nest_panel_open);
+    }
+
+    #[test]
+    fn toolpath_ribbon_calculates_and_paints_the_active_study() {
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        let part = Profile::new("Part", rectangle(xy(10.0, 10.0), xy(40.0, 30.0)));
+        app.studies[0].append(vec![part]);
+        let frame = |app: &mut App, events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(880.0, 560.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| app.show(ctx),
+            )
+        };
+        let click_label = |app: &mut App, label: &str| {
+            let output = frame(app, vec![]);
+            let pos = output
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    Shape::Text(text) if text.galley.text() == label => {
+                        let pos = text.pos + text.galley.size() / 2.0;
+                        clipped.clip_rect.contains(pos).then_some(pos)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("Missing UI label {label:?}"));
+            frame(app, vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                frame(
+                    app,
+                    vec![egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                );
+            }
+        };
+
+        frame(&mut app, vec![]);
+        click_label(&mut app, "Toolpath");
+        assert!(app.toolpath_panel.open);
+        frame(&mut app, vec![]);
+        click_label(&mut app, "Calculate toolpath");
+        let has_preview = |output: &egui::FullOutput| {
+            output.shapes.iter().any(|clipped| match &clipped.shape {
+                Shape::LineSegment { stroke, .. } => stroke.color == viewport::CUT,
+                _ => false,
+            })
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            let output = frame(&mut app, vec![]);
+            if app.studies[0].toolpath.is_some() {
+                assert!(has_preview(&output));
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{}",
+                app.studies[0].status
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(has_preview(&frame(&mut app, vec![])));
+        app.studies[0].rotate_selected(90.0);
+        assert!(!has_preview(&frame(&mut app, vec![])));
     }
 }

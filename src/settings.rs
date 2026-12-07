@@ -4,29 +4,66 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::nesting::{MAX_SPACING, NestSettings};
+use serde::{Serialize, de::DeserializeOwned};
+
+use crate::{
+    nesting::{MAX_SPACING, NestSettings},
+    toolpath::Preset,
+};
 
 pub fn path() -> Option<PathBuf> {
+    config_path("nesting.json")
+}
+
+pub fn preset_path() -> Option<PathBuf> {
+    config_path("toolpath-presets.json")
+}
+
+fn config_path(filename: &str) -> Option<PathBuf> {
     env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
         .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
-        .map(|config| config.join("nest-n-cut").join("nesting.json"))
+        .map(|config| config.join("nest-n-cut").join(filename))
 }
 
 pub fn load(path: &Path) -> io::Result<NestSettings> {
-    let contents = match fs::read(path) {
-        Ok(contents) => contents,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(NestSettings::default()),
-        Err(error) => return Err(error),
-    };
-    let mut settings: NestSettings = serde_json::from_slice(&contents)?;
+    let mut settings: NestSettings = read_json(path)?;
     settings.gap = settings.gap.clamp(0.0, MAX_SPACING);
     settings.margin = settings.margin.clamp(0.0, MAX_SPACING);
     Ok(settings)
 }
 
 pub fn save(path: &Path, settings: &NestSettings) -> io::Result<()> {
+    write_json(path, settings)
+}
+
+pub fn load_presets(path: &Path) -> io::Result<Vec<Preset>> {
+    let presets: Vec<Preset> = read_json(path)?;
+    for preset in &presets {
+        preset.settings.validate().map_err(|error| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("{} · {error}", preset.name),
+            )
+        })?;
+    }
+    Ok(presets)
+}
+
+pub fn save_presets(path: &Path, presets: &[Preset]) -> io::Result<()> {
+    write_json(path, presets)
+}
+
+fn read_json<T: Default + DeserializeOwned>(path: &Path) -> io::Result<T> {
+    match fs::read(path) {
+        Ok(contents) => Ok(serde_json::from_slice(&contents)?),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(T::default()),
+        Err(error) => Err(error),
+    }
+}
+
+fn write_json(path: &Path, settings: &(impl Serialize + ?Sized)) -> io::Result<()> {
     let directory = path.parent().expect("settings path has a parent");
     fs::create_dir_all(directory)?;
     let mut file = tempfile::NamedTempFile::new_in(directory)?;
@@ -40,6 +77,7 @@ pub fn save(path: &Path, settings: &NestSettings) -> io::Result<()> {
 mod tests {
     use super::*;
     use crate::nesting::Algorithm;
+    use crate::toolpath::PlasmaSettings;
 
     #[test]
     fn settings_survive_reload_with_defaults_for_missing_fields() {
@@ -65,5 +103,29 @@ mod tests {
                 ..Default::default()
             }
         );
+    }
+
+    #[test]
+    fn custom_plasma_presets_survive_reload() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("nest-n-cut/toolpath-presets.json");
+        assert!(load_presets(&path).unwrap().is_empty());
+        let values = PlasmaSettings {
+            kerf_width: 1.8,
+            touch_calibration: -0.15,
+            ..PlasmaSettings::default()
+        };
+        save_presets(
+            &path,
+            &[Preset {
+                name: "Shop preset".into(),
+                settings: values,
+            }],
+        )
+        .unwrap();
+        let presets = load_presets(&path).unwrap();
+        assert_eq!(presets.len(), 1);
+        assert_eq!(presets[0].name, "Shop preset");
+        assert_eq!(presets[0].settings, values);
     }
 }

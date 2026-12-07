@@ -10,6 +10,7 @@ use geo::Rect;
 use crate::{
     geometry::{ORIGIN, Outline, Profile, XY, rectangle, rotate, union, xy},
     nesting::{NestResult, NestSettings, nest},
+    toolpath::{self, DEFAULT_PRESET, PlasmaSettings, Toolpath},
     viewport::View,
 };
 
@@ -22,6 +23,16 @@ pub struct Study {
     pub view: View,
     pub status: String,
     pub nesting: Option<Receiver<NestResult>>,
+    pub plasma: PlasmaSettings,
+    pub plasma_preset: Option<String>,
+    pub toolpath: Option<Toolpath>,
+    pub toolpath_error: Option<String>,
+    toolpath_work: Option<ToolpathWork>,
+}
+
+struct ToolpathWork {
+    receiver: Receiver<Result<Toolpath, String>>,
+    outdated: bool,
 }
 
 impl Study {
@@ -35,6 +46,11 @@ impl Study {
             view: View::default(),
             status: "Ready".into(),
             nesting: None,
+            plasma: PlasmaSettings::default(),
+            plasma_preset: Some(DEFAULT_PRESET.into()),
+            toolpath: None,
+            toolpath_error: None,
+            toolpath_work: None,
         }
     }
 
@@ -45,6 +61,7 @@ impl Study {
     }
 
     pub fn append(&mut self, parts: Vec<Profile>) {
+        self.invalidate_toolpath();
         let start = self.parts.len();
         self.parts.extend(parts);
         self.selected = (start..self.parts.len()).collect();
@@ -85,6 +102,7 @@ impl Study {
     }
 
     pub fn take_selected(&mut self) -> Vec<Profile> {
+        self.invalidate_toolpath();
         let selected = std::mem::take(&mut self.selected);
         let mut original_index = 0;
         self.parts
@@ -111,6 +129,7 @@ impl Study {
             part.position = pivot + rotate(part.position - pivot, angle);
             part.angle = (part.angle + angle).rem_euclid(360.0);
         }
+        self.invalidate_toolpath();
         self.status = "Rotated selection".into();
     }
 
@@ -130,6 +149,7 @@ impl Study {
                 ctx.request_repaint();
             }) {
             Ok(_) => {
+                self.invalidate_toolpath();
                 self.nesting = Some(receiver);
                 self.status = "Nesting profiles…".into();
             }
@@ -167,6 +187,84 @@ impl Study {
             }
             Err(TryRecvError::Empty) => (),
         }
+    }
+
+    pub fn invalidate_toolpath(&mut self) {
+        self.toolpath_error = None;
+        let had_preview = self.toolpath.take().is_some();
+        if let Some(work) = &mut self.toolpath_work {
+            work.outdated = true;
+        }
+        if had_preview {
+            self.status = "Calculate the toolpath again to preview your changes".into();
+        }
+    }
+
+    pub fn planning_toolpath(&self) -> bool {
+        self.toolpath_work.is_some()
+    }
+
+    pub fn start_toolpath(&mut self, ctx: &egui::Context) {
+        if self.planning_toolpath() || self.nesting.is_some() || self.parts.is_empty() {
+            return;
+        }
+        self.toolpath = None;
+        self.toolpath_error = None;
+        let (sender, receiver) = mpsc::channel();
+        let sheet = self.sheet.clone();
+        let parts = self.parts.clone();
+        let settings = self.plasma;
+        let ctx = ctx.clone();
+        match thread::Builder::new()
+            .name("plasma-toolpath".into())
+            .spawn(move || {
+                let _ = sender.send(toolpath::plan(&sheet, &parts, settings));
+                ctx.request_repaint();
+            }) {
+            Ok(_) => {
+                self.toolpath_work = Some(ToolpathWork {
+                    receiver,
+                    outdated: false,
+                });
+                self.status = "Calculating toolpath…".into();
+            }
+            Err(error) => {
+                self.report_toolpath_error(format!("Could not start toolpath planner · {error}"))
+            }
+        }
+    }
+
+    pub fn poll_toolpath(&mut self) {
+        let Some(work) = &self.toolpath_work else {
+            return;
+        };
+        let result = match work.receiver.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Disconnected) => {
+                Err("Toolpath planning stopped before completing".into())
+            }
+            Err(TryRecvError::Empty) => return,
+        };
+        let outdated = work.outdated;
+        self.toolpath_work = None;
+        if outdated {
+            if self.status == "Calculating toolpath…" {
+                self.status = "Calculate the toolpath again to preview your changes".into();
+            }
+            return;
+        }
+        match result {
+            Ok(path) => {
+                self.status = format!("Toolpath ready · {} cuts", path.cuts.len());
+                self.toolpath = Some(path);
+            }
+            Err(error) => self.report_toolpath_error(error),
+        }
+    }
+
+    fn report_toolpath_error(&mut self, message: String) {
+        self.status = message.clone();
+        self.toolpath_error = Some(message);
     }
 }
 

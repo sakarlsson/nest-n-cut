@@ -1,0 +1,322 @@
+use std::{ops::RangeInclusive, path::PathBuf};
+
+use eframe::egui::{self, Color32, DragValue, Rect, RichText, Ui, vec2};
+
+use crate::{
+    settings,
+    study::Study,
+    toolpath::{ContourKind, DEFAULT_PRESET, PlasmaSettings, Preset},
+    viewport::{CUT, LEAD_IN, MUTED, TRAVEL},
+};
+
+#[derive(Default)]
+pub struct ToolpathPanel {
+    pub open: bool,
+    presets: Vec<Preset>,
+    preset_path: Option<PathBuf>,
+    catalog_error: Option<String>,
+    save_name: Option<String>,
+}
+
+impl ToolpathPanel {
+    pub fn new() -> Self {
+        let Some(path) = settings::preset_path() else {
+            return Self {
+                catalog_error: Some("Could not locate a settings directory".into()),
+                ..Self::default()
+            };
+        };
+        match settings::load_presets(&path) {
+            Ok(presets) => Self {
+                presets,
+                preset_path: Some(path),
+                ..Self::default()
+            },
+            Err(error) => Self {
+                catalog_error: Some(format!("Could not load the preset catalog · {error}")),
+                ..Self::default()
+            },
+        }
+    }
+
+    pub fn show(&mut self, ctx: &egui::Context, canvas: Rect, study: &mut Study) {
+        if !self.open {
+            return;
+        }
+        let mut open = self.open;
+        let available = canvas.shrink(10.0);
+        egui::Window::new("Toolpath Planner")
+            .id(egui::Id::new("toolpath-planner"))
+            .open(&mut open)
+            .constrain_to(available)
+            .default_pos(available.right_top() - vec2(306.0, -4.0))
+            .default_width(282.0)
+            .max_height((available.height() - 34.0).max(120.0))
+            .resizable(false)
+            .vscroll(true)
+            .show(ctx, |ui| self.contents(ui, study));
+        self.open = open;
+    }
+
+    fn contents(&mut self, ui: &mut Ui, study: &mut Study) {
+        ui.set_min_width(282.0);
+        ui.spacing_mut().item_spacing.y = 5.0;
+        let original = study.plasma;
+        let mut chosen = None;
+        ui.horizontal(|ui| {
+            let label = ui.label("Preset");
+            egui::ComboBox::from_id_salt("plasma-preset")
+                .width(ui.available_width())
+                .selected_text(study.plasma_preset.as_deref().unwrap_or("Custom"))
+                .show_ui(ui, |ui| {
+                    if ui
+                        .selectable_label(
+                            study.plasma_preset.as_deref() == Some(DEFAULT_PRESET),
+                            DEFAULT_PRESET,
+                        )
+                        .clicked()
+                    {
+                        chosen = Some((DEFAULT_PRESET.to_owned(), PlasmaSettings::default()));
+                    }
+                    for preset in &self.presets {
+                        if ui
+                            .selectable_label(
+                                study.plasma_preset.as_deref() == Some(&preset.name),
+                                &preset.name,
+                            )
+                            .clicked()
+                        {
+                            chosen = Some((preset.name.clone(), preset.settings));
+                        }
+                    }
+                })
+                .response
+                .labelled_by(label.id);
+        });
+        if let Some((name, settings)) = chosen {
+            study.plasma_preset = Some(name);
+            study.plasma = settings;
+        }
+
+        let settings = &mut study.plasma;
+        let mut edited = false;
+        egui::Grid::new("plasma-settings")
+            .num_columns(2)
+            .spacing(vec2(12.0, 3.0))
+            .show(ui, |ui| {
+                edited |= field(
+                    ui,
+                    "Kerf width",
+                    &mut settings.kerf_width,
+                    0.0..=50.0,
+                    " mm",
+                    2,
+                );
+                edited |= field(
+                    ui,
+                    "Cut speed",
+                    &mut settings.cut_speed,
+                    1.0..=100_000.0,
+                    " mm/min",
+                    0,
+                );
+                edited |= field(
+                    ui,
+                    "Lead-in speed",
+                    &mut settings.lead_in_speed,
+                    1.0..=100_000.0,
+                    " mm/min",
+                    0,
+                );
+                edited |= field(
+                    ui,
+                    "Lead-in radius",
+                    &mut settings.lead_in_radius,
+                    0.01..=1000.0,
+                    " mm",
+                    2,
+                );
+                edited |= field(
+                    ui,
+                    "Lead-in angle",
+                    &mut settings.lead_in_angle,
+                    1.0..=359.0,
+                    "°",
+                    1,
+                );
+                edited |= field(
+                    ui,
+                    "Pierce delay",
+                    &mut settings.pierce_delay,
+                    0.0..=60.0,
+                    " s",
+                    2,
+                );
+                edited |= field(
+                    ui,
+                    "Pierce height",
+                    &mut settings.pierce_height,
+                    0.0..=100.0,
+                    " mm",
+                    2,
+                );
+                edited |= field(
+                    ui,
+                    "Touch calibration",
+                    &mut settings.touch_calibration,
+                    -100.0..=100.0,
+                    " mm",
+                    2,
+                );
+                edited |= field(
+                    ui,
+                    "Cutting height",
+                    &mut settings.cutting_height,
+                    0.0..=100.0,
+                    " mm",
+                    2,
+                );
+            });
+        if edited {
+            study.plasma_preset = None;
+        }
+        if study.plasma != original {
+            study.invalidate_toolpath();
+        }
+
+        let validation = study.plasma.validate();
+        let busy = study.planning_toolpath();
+        ui.separator();
+        ui.horizontal(|ui| {
+            let calculate = ui.add_enabled(
+                !busy && study.nesting.is_none() && !study.parts.is_empty() && validation.is_ok(),
+                egui::Button::new(RichText::new("Calculate toolpath").strong()),
+            );
+            if study.parts.is_empty() {
+                calculate
+                    .clone()
+                    .on_disabled_hover_text("Import profiles first");
+            }
+            if calculate.clicked() {
+                study.start_toolpath(ui.ctx());
+            }
+            if busy {
+                ui.spinner();
+            }
+            if self.save_name.is_none()
+                && ui
+                    .add_enabled(
+                        self.preset_path.is_some() && validation.is_ok(),
+                        egui::Button::new("Save as preset"),
+                    )
+                    .clicked()
+            {
+                self.save_name = Some(String::new());
+            }
+        });
+        if let Some(name) = &mut self.save_name {
+            let mut save = false;
+            let mut cancel = false;
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(name)
+                        .hint_text("Preset name")
+                        .desired_width(140.0),
+                );
+                save = ui
+                    .add_enabled(
+                        !name.trim().is_empty() && validation.is_ok(),
+                        egui::Button::new("Save"),
+                    )
+                    .clicked();
+                cancel = ui.button("Cancel").clicked();
+            });
+            if save {
+                let name = name.trim().to_owned();
+                match self.save_preset(&name, study.plasma) {
+                    Ok(()) => {
+                        study.plasma_preset = Some(name);
+                        self.save_name = None;
+                        self.catalog_error = None;
+                    }
+                    Err(error) => self.catalog_error = Some(error),
+                }
+            } else if cancel {
+                self.save_name = None;
+                self.catalog_error = None;
+            }
+        }
+        if let Err(error) = &validation {
+            ui.colored_label(Color32::LIGHT_RED, error);
+        }
+        if let Some(error) = &study.toolpath_error {
+            ui.colored_label(Color32::LIGHT_RED, error);
+        }
+        if let Some(error) = &self.catalog_error {
+            ui.colored_label(Color32::LIGHT_RED, error);
+        }
+        if let Some(path) = &study.toolpath {
+            let holes = path
+                .cuts
+                .iter()
+                .filter(|cut| cut.kind == ContourKind::Hole)
+                .count();
+            ui.label(
+                RichText::new(format!("{} cuts · {holes} holes", path.cuts.len())).color(MUTED),
+            );
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(CUT, "● Cut");
+                ui.colored_label(LEAD_IN, "● Pierce / lead-in");
+                ui.colored_label(TRAVEL, "┄ Travel (XY)");
+            });
+        }
+    }
+
+    fn save_preset(&mut self, name: &str, values: PlasmaSettings) -> Result<(), String> {
+        if name.eq_ignore_ascii_case(DEFAULT_PRESET)
+            || self
+                .presets
+                .iter()
+                .any(|preset| preset.name.eq_ignore_ascii_case(name))
+        {
+            return Err("A preset with that name already exists".into());
+        }
+        let path = self
+            .preset_path
+            .as_deref()
+            .ok_or("Preset catalog is unavailable")?;
+        self.presets.push(Preset {
+            name: name.into(),
+            settings: values,
+        });
+        if let Err(error) = settings::save_presets(path, &self.presets) {
+            self.presets.pop();
+            return Err(format!("Could not save preset · {error}"));
+        }
+        Ok(())
+    }
+}
+
+fn field(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut f64,
+    range: RangeInclusive<f64>,
+    unit: &str,
+    decimals: usize,
+) -> bool {
+    let response = ui.label(label);
+    let changed = ui
+        .add_sized(
+            [116.0, 20.0],
+            DragValue::new(value)
+                .range(range)
+                .fixed_decimals(decimals)
+                .speed(10_f64.powi(-(decimals as i32)))
+                .suffix(unit),
+        )
+        .labelled_by(response.id)
+        .changed();
+    ui.end_row();
+    changed
+}

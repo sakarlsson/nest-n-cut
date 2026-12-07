@@ -8,10 +8,14 @@ use eframe::egui::{
 use crate::{
     geometry::{ORIGIN, Outline, XY, bounds_of, corners, polygon, rectangle, rotate, xy},
     study::Study,
+    toolpath::{ARC_TOLERANCE, Toolpath},
 };
 
 pub const ACCENT: Color32 = Color32::from_rgb(89, 187, 241);
 pub const MUTED: Color32 = Color32::from_rgb(153, 170, 190);
+pub const CUT: Color32 = Color32::from_rgb(105, 235, 181);
+pub const LEAD_IN: Color32 = Color32::from_rgb(255, 190, 96);
+pub const TRAVEL: Color32 = Color32::from_rgb(147, 168, 206);
 const CANVAS: Color32 = Color32::from_rgb(30, 40, 54);
 const GRID: Color32 = Color32::from_rgb(40, 53, 70);
 const MAJOR: Color32 = Color32::from_rgb(53, 69, 89);
@@ -114,7 +118,9 @@ impl View {
             scale: self.scale,
             yaw: self.yaw,
             cos_pitch: cos,
+            sin_pitch: sin,
             depth_slope: sin / focal,
+            height_slope: if self.orbit { cos / focal } else { 0.0 },
         }
     }
 
@@ -152,7 +158,9 @@ struct Camera {
     scale: f64,
     yaw: f64,
     cos_pitch: f64,
+    sin_pitch: f64,
     depth_slope: f64,
+    height_slope: f64,
 }
 
 #[derive(Clone, Copy)]
@@ -186,10 +194,15 @@ impl Projected {
 
 impl Camera {
     fn project(&self, point: XY) -> Projected {
+        self.project_at(point, 0.0)
+    }
+
+    fn project_at(&self, point: XY, height: f64) -> Projected {
         let point = rotate(point - self.target, self.yaw) * self.scale;
+        let height = height * self.scale;
         Projected {
-            image: xy(point.x, point.y * self.cos_pitch),
-            depth: 1.0 + point.y * self.depth_slope,
+            image: xy(point.x, point.y * self.cos_pitch + height * self.sin_pitch),
+            depth: 1.0 + point.y * self.depth_slope - height * self.height_slope,
         }
     }
 
@@ -327,6 +340,9 @@ pub fn show(ui: &mut Ui, study: &mut Study) -> Option<XY> {
             stroke,
         );
     }
+    if let Some(path) = &study.toolpath {
+        paint_toolpath(&painter, &camera, path);
+    }
 
     if study.parts.is_empty()
         && study.view.tool == Tool::Select
@@ -345,6 +361,78 @@ pub fn show(ui: &mut Ui, study: &mut Study) -> Option<XY> {
     paint_draft(&painter, &study.view, &camera, world.map(snapped));
     paint_axes(&painter, &study.view, rect);
     world
+}
+
+fn paint_toolpath(painter: &Painter, camera: &Camera, path: &Toolpath) {
+    let traverse = Stroke::new(1.0_f32, TRAVEL);
+    let cut_stroke = Stroke::new(1.8_f32, CUT);
+    let entry_stroke = Stroke::new(2.0_f32, LEAD_IN);
+    for pair in path.cuts.windows(2) {
+        let exit = pair[0].lead_in.end();
+        let next = pair[1].pierce;
+        if let Some(points) = camera
+            .segment(camera.project(exit), camera.project(next))
+            .and_then(|points| clip_segment(points, painter.clip_rect()))
+        {
+            painter.extend(Shape::dashed_line(&points, traverse, 5.0, 4.0));
+        }
+    }
+    for (index, cut) in path.cuts.iter().enumerate() {
+        let cutting = path.settings.cutting_height;
+        let ignition = camera.project_at(cut.pierce, path.settings.pierce_height);
+        let start = camera.project_at(cut.pierce, cutting);
+        if let Some(points) = camera.segment(ignition, start) {
+            painter.line_segment(points, entry_stroke);
+        }
+
+        let mut from = cut.pierce;
+        let tolerance = (0.25 / camera.scale).min(ARC_TOLERANCE);
+        for (movement, stroke) in std::iter::once((&cut.lead_in, entry_stroke))
+            .chain(cut.contour.iter().map(|movement| (movement, cut_stroke)))
+        {
+            for to in movement.points(from, tolerance) {
+                if let Some(points) = camera.segment(
+                    camera.project_at(from, cutting),
+                    camera.project_at(to, cutting),
+                ) {
+                    painter.line_segment(points, stroke);
+                }
+                from = to;
+            }
+        }
+        if ignition.visible() {
+            let position = ignition.screen(camera.center);
+            painter.circle_filled(position, 3.0, LEAD_IN);
+            painter.text(
+                position + vec2(5.0, -5.0),
+                Align2::LEFT_BOTTOM,
+                (index + 1).to_string(),
+                FontId::monospace(11.0),
+                LEAD_IN,
+            );
+        }
+    }
+}
+
+fn clip_segment([from, to]: [Pos2; 2], rect: Rect) -> Option<[Pos2; 2]> {
+    let delta = to - from;
+    let (mut begin, mut end) = (0.0_f32, 1.0_f32);
+    for (origin, step, range) in [
+        (from.x, delta.x, rect.x_range()),
+        (from.y, delta.y, rect.y_range()),
+    ] {
+        if step == 0.0 {
+            if !range.contains(origin) {
+                return None;
+            }
+        } else {
+            let a = (range.min - origin) / step;
+            let b = (range.max - origin) / step;
+            begin = begin.max(a.min(b));
+            end = end.min(a.max(b));
+        }
+    }
+    (begin < end).then(|| [from + delta * begin, from + delta * end])
 }
 
 fn snapped(point: XY) -> XY {
@@ -412,6 +500,9 @@ fn edit(
                 } else {
                     ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
                 }
+                if delta != ORIGIN {
+                    study.invalidate_toolpath();
+                }
             }
         }
         Tool::Rectangle => {
@@ -470,6 +561,7 @@ fn edit(
 }
 
 fn apply_sheet(study: &mut Study, shape: geo::Polygon) {
+    study.invalidate_toolpath();
     study.sheet = Outline::new(shape);
     study.view.set_tool(Tool::Select);
     study.status = "Sheet boundary updated".into();

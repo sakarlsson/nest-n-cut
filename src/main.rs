@@ -6,6 +6,8 @@ mod inbox;
 mod nesting;
 mod settings;
 mod study;
+mod toolpath;
+mod toolpath_panel;
 mod viewport;
 
 use std::path::PathBuf;
