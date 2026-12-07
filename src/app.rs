@@ -1,0 +1,1268 @@
+use std::{
+    fs::File,
+    path::{Path, PathBuf},
+    sync::mpsc::{self, Receiver},
+};
+
+use eframe::egui::{
+    self, Align, Align2, Button, Color32, CornerRadius, DragValue, Frame, Id, Key, Layout, Margin,
+    Pos2, Rect, RichText, ScrollArea, Sense, Shape, Stroke, Ui, Vec2, vec2,
+};
+
+use crate::{
+    api::{self, ImportStudy},
+    geometry::{Profile, XY},
+    import::dxf_profiles,
+    inbox,
+    nesting::{Algorithm, MAX_SPACING, NestSettings},
+    settings,
+    study::{Study, paste_parts},
+    viewport::{self, ACCENT, MUTED, Tool},
+};
+
+const CHROME: Color32 = Color32::from_rgb(25, 32, 43);
+const PANEL: Color32 = Color32::from_rgb(33, 43, 57);
+const BORDER: Color32 = Color32::from_rgb(54, 68, 87);
+const CLIPBOARD_LABEL: &str = "Nest & Cut profile selection";
+const LABEL: Color32 = Color32::from_rgb(224, 233, 243);
+
+pub struct App {
+    studies: Vec<Study>,
+    active: usize,
+    next_id: u64,
+    clipboard: Vec<Profile>,
+    arrivals: Receiver<ImportStudy>,
+    api_address: Result<String, String>,
+    nest_panel_open: bool,
+    nest_settings: NestSettings,
+    settings_path: Option<PathBuf>,
+    settings_error: Option<String>,
+}
+
+impl App {
+    pub fn new(
+        ctx: &egui::Context,
+        port: u16,
+        paths: Vec<PathBuf>,
+        inbox: Option<PathBuf>,
+    ) -> Self {
+        style(ctx);
+        let (sender, arrivals) = mpsc::sync_channel(16);
+        let api_address = api::start(port, sender.clone(), ctx.clone());
+        let settings_path = settings::path();
+        let (nest_settings, settings_error) = match settings_path.as_deref().map(settings::load) {
+            Some(Ok(settings)) => (settings, None),
+            Some(Err(error)) => (
+                NestSettings::default(),
+                Some(format!("Could not load settings · {error}")),
+            ),
+            None => (
+                NestSettings::default(),
+                Some("Could not locate a settings directory".into()),
+            ),
+        };
+        let mut app = Self {
+            studies: vec![Study::new(1, "Study 1".into())],
+            active: 0,
+            next_id: 2,
+            clipboard: Vec::new(),
+            arrivals,
+            api_address,
+            nest_panel_open: false,
+            nest_settings,
+            settings_path,
+            settings_error,
+        };
+        app.import_files(paths);
+        if let Some(directory) = inbox
+            && let Err(error) = inbox::watch(directory.clone(), sender, ctx.clone())
+        {
+            app.studies[0].status =
+                format!("Could not open inbox {} · {error}", directory.display());
+        }
+        app
+    }
+
+    fn new_study(&mut self, name: Option<String>) -> &mut Study {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.studies.push(Study::new(
+            id,
+            name.unwrap_or_else(|| format!("Study {id}")),
+        ));
+        self.active = self.studies.len() - 1;
+        &mut self.studies[self.active]
+    }
+
+    fn import_files(&mut self, paths: Vec<PathBuf>) {
+        let study = &mut self.studies[self.active];
+        let mut imported = Vec::new();
+        let mut errors = Vec::new();
+        for path in paths {
+            let name = display_name(&path);
+            match File::open(&path)
+                .map_err(|error| error.to_string())
+                .and_then(|mut source| dxf_profiles(&name, &mut source))
+            {
+                Ok(parts) => imported.extend(parts),
+                Err(message) => errors.push(format!("{name} · {message}")),
+            }
+        }
+        let count = imported.len();
+        study.import(imported);
+        if !errors.is_empty() {
+            study.status = if count == 0 {
+                errors.join(" | ")
+            } else {
+                format!("{} · {}", study.status, errors.join(" | "))
+            };
+        }
+    }
+
+    fn tabs(&mut self, ui: &mut Ui) {
+        let mut close = None;
+        let mut new = false;
+        ui.horizontal(|ui| {
+            let (_, brand) = ui.allocate_space(vec2(25.0, 27.0));
+            logo(ui, brand.center());
+            ui.label(RichText::new("Nest & Cut").strong().size(16.0));
+            ui.add_space(12.0);
+            ui.separator();
+            new = ui
+                .add_sized([27.0, 26.0], Button::new(RichText::new("+").size(17.0)))
+                .on_hover_text("New study · Ctrl+N")
+                .clicked();
+            ScrollArea::horizontal()
+                .id_salt("study-tabs")
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        for (index, study) in self.studies.iter().enumerate() {
+                            let selected = self.active == index;
+                            let frame = Frame::new()
+                                .fill(if selected { PANEL } else { CHROME })
+                                .corner_radius(5)
+                                .inner_margin(Margin::symmetric(4, 2));
+                            frame.show(ui, |ui| {
+                                if ui
+                                    .add(
+                                        Button::new(
+                                            RichText::new(&study.name).color(if selected {
+                                                LABEL
+                                            } else {
+                                                MUTED
+                                            }),
+                                        )
+                                        .frame(false)
+                                        .truncate(),
+                                    )
+                                    .on_hover_text(&study.name)
+                                    .clicked()
+                                {
+                                    self.active = index;
+                                }
+                                if ui
+                                    .add(Button::new(RichText::new("×").color(MUTED)).frame(false))
+                                    .on_hover_text("Close study")
+                                    .clicked()
+                                {
+                                    close = Some(index);
+                                }
+                            });
+                        }
+                    });
+                });
+        });
+        if let Some(index) = close {
+            self.studies.remove(index);
+            if self.studies.is_empty() {
+                self.new_study(None);
+            } else if index < self.active || self.active == self.studies.len() {
+                self.active -= 1;
+            }
+        }
+        if new {
+            self.new_study(None);
+        }
+    }
+
+    fn ribbon(&mut self, ui: &mut Ui) {
+        let study = &mut self.studies[self.active];
+        let editable = study.nesting.is_none();
+        let has_selection = editable && !study.selected.is_empty();
+        let mut edit = None;
+        let mut import = false;
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            ribbon_group(ui, "Profiles", 127.0, |ui| {
+                import = command(
+                    ui,
+                    Icon::Import,
+                    "Import DXF",
+                    "Open one or more DXF files · Ctrl+O",
+                    editable,
+                    false,
+                );
+                if command(
+                    ui,
+                    Icon::Select,
+                    "Select",
+                    "Click to select. Shift-click to add to the selection",
+                    editable,
+                    study.view.tool == Tool::Select,
+                ) {
+                    study.view.set_tool(Tool::Select);
+                }
+            });
+            ribbon_separator(ui);
+            ribbon_group(ui, "Sheet", 150.0, |ui| {
+                if command(
+                    ui,
+                    Icon::Rectangle,
+                    "Rectangle",
+                    "Drag a rectangular stock boundary",
+                    editable,
+                    study.view.tool == Tool::Rectangle,
+                ) {
+                    study.view.set_tool(Tool::Rectangle);
+                    study.status = "Drag across the canvas to draw the sheet".into();
+                }
+                if command(
+                    ui,
+                    Icon::Polygon,
+                    "Polygon",
+                    "Click vertices to draw an irregular sheet boundary",
+                    editable,
+                    study.view.tool == Tool::Polygon,
+                ) {
+                    study.view.set_tool(Tool::Polygon);
+                    study.status =
+                        "Click vertices. Click the first vertex or press Enter to finish".into();
+                }
+            });
+            ribbon_separator(ui);
+            ribbon_group(ui, "Arrange", 309.0, |ui| {
+                if command(
+                    ui,
+                    Icon::Nest,
+                    "Auto nest",
+                    "Open nesting settings and run automatic placement",
+                    true,
+                    self.nest_panel_open,
+                ) {
+                    self.nest_panel_open = !self.nest_panel_open;
+                }
+                if command(
+                    ui,
+                    Icon::Rotate,
+                    "Rotate 90°",
+                    "Rotate the selection counterclockwise · R",
+                    has_selection,
+                    false,
+                ) {
+                    edit = Some(Edit::Rotate);
+                }
+                if command(
+                    ui,
+                    Icon::Cut,
+                    "Cut",
+                    "Cut selected profiles · Ctrl+X",
+                    has_selection,
+                    false,
+                ) {
+                    edit = Some(Edit::Cut);
+                }
+                if command(
+                    ui,
+                    Icon::Copy,
+                    "Copy",
+                    "Copy selected profiles · Ctrl+C",
+                    has_selection,
+                    false,
+                ) {
+                    edit = Some(Edit::Copy);
+                }
+                if command(
+                    ui,
+                    Icon::Paste,
+                    "Paste",
+                    "Paste into this study · Ctrl+V",
+                    editable && !self.clipboard.is_empty(),
+                    false,
+                ) {
+                    edit = Some(Edit::Paste);
+                }
+            });
+            ribbon_separator(ui);
+            ribbon_group(ui, "View", 157.0, |ui| {
+                if command(
+                    ui,
+                    Icon::Top,
+                    "Top",
+                    "Reset to the plan view",
+                    true,
+                    !study.view.orbit,
+                ) {
+                    study.view.set_orbit(false);
+                }
+                if command(
+                    ui,
+                    Icon::Orbit,
+                    "Orbit",
+                    "Tilt the view. Ctrl+left-drag to orbit",
+                    true,
+                    study.view.orbit,
+                ) {
+                    study.view.set_orbit(true);
+                }
+                if command(
+                    ui,
+                    Icon::Fit,
+                    "Fit",
+                    "Frame the sheet and profiles · F",
+                    true,
+                    false,
+                ) {
+                    study.view.request_fit();
+                }
+            });
+        });
+        if import {
+            self.pick_files();
+        }
+        if let Some(edit) = edit {
+            self.edit(ui.ctx(), edit, None);
+        }
+    }
+
+    fn pick_files(&mut self) {
+        if let Some(paths) = rfd::FileDialog::new()
+            .add_filter("DXF drawing", &["dxf"])
+            .pick_files()
+        {
+            self.import_files(paths);
+        }
+    }
+
+    fn edit(&mut self, ctx: &egui::Context, edit: Edit, cursor: Option<XY>) {
+        let study = &mut self.studies[self.active];
+        if study.nesting.is_some() {
+            return;
+        }
+        match edit {
+            Edit::Copy | Edit::Cut if !study.selected.is_empty() => {
+                ctx.copy_text(CLIPBOARD_LABEL.into());
+                if matches!(edit, Edit::Cut) {
+                    self.clipboard = study.take_selected();
+                    study.status = format!(
+                        "Cut {} · Switch studies or paste here",
+                        self.clipboard.len()
+                    );
+                } else {
+                    self.clipboard = study
+                        .selected
+                        .iter()
+                        .map(|&index| study.parts[index].clone())
+                        .collect();
+                    study.status = format!(
+                        "Copied {} {}",
+                        self.clipboard.len(),
+                        if self.clipboard.len() == 1 {
+                            "profile"
+                        } else {
+                            "profiles"
+                        }
+                    );
+                }
+            }
+            Edit::Paste => paste_parts(study, &self.clipboard, cursor.unwrap_or(study.view.target)),
+            Edit::Delete if !study.selected.is_empty() => {
+                let count = study.take_selected().len();
+                study.status = format!(
+                    "Removed {count} {}",
+                    if count == 1 { "profile" } else { "profiles" }
+                );
+            }
+            Edit::Rotate => study.rotate_selected(90.0),
+            Edit::SelectAll => study.selected = (0..study.parts.len()).collect(),
+            _ => (),
+        }
+    }
+
+    fn shortcuts(&mut self, ctx: &egui::Context, pointer: Option<XY>) {
+        if ctx.wants_keyboard_input() {
+            return;
+        }
+        let shortcuts = ctx.input(|input| {
+            let command = input.modifiers.command;
+            let key = |k| input.key_pressed(k);
+            let event = |predicate: fn(&egui::Event) -> bool| input.events.iter().any(predicate);
+            let edit = if (command && key(Key::X)) || event(|e| matches!(e, egui::Event::Cut)) {
+                Some(Edit::Cut)
+            } else if (command && key(Key::C)) || event(|e| matches!(e, egui::Event::Copy)) {
+                Some(Edit::Copy)
+            } else if (command && key(Key::V))
+                || event(|e| matches!(e, egui::Event::Paste(text) if text == CLIPBOARD_LABEL))
+            {
+                Some(Edit::Paste)
+            } else if command && key(Key::A) {
+                Some(Edit::SelectAll)
+            } else if key(Key::Delete) {
+                Some(Edit::Delete)
+            } else if !command && key(Key::R) {
+                Some(Edit::Rotate)
+            } else {
+                None
+            };
+            (
+                command && key(Key::N),
+                command && key(Key::O),
+                !command && key(Key::F),
+                edit,
+            )
+        });
+        let (new, open, fit, edit) = shortcuts;
+        if new {
+            self.new_study(None);
+        } else if open && self.studies[self.active].nesting.is_none() {
+            self.pick_files();
+        } else if fit {
+            self.studies[self.active].view.request_fit();
+        } else if let Some(edit) = edit
+            && self.studies[self.active].view.tool == Tool::Select
+        {
+            self.edit(ctx, edit, pointer);
+        }
+    }
+
+    fn nesting_panel(&mut self, ctx: &egui::Context, canvas: Rect) {
+        if !self.nest_panel_open {
+            return;
+        }
+        let previous = self.nest_settings;
+        let study = &mut self.studies[self.active];
+        let available = canvas.shrink(10.0);
+        let width = 306.0;
+        let position = available.right_top() + vec2(-width - 10.0, 4.0);
+        let (close, run) = egui::Area::new(Id::new("nesting-task"))
+            .kind(egui::UiKind::Window)
+            .movable(true)
+            .constrain_to(available)
+            .default_pos(position)
+            .default_size(vec2(width + 2.0, 284.0))
+            .show(ctx, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                Frame::new()
+                    .fill(PANEL)
+                    .corner_radius(10)
+                    .stroke(Stroke::new(1.0_f32, BORDER))
+                    .shadow(egui::epaint::Shadow {
+                        offset: [0, 6],
+                        blur: 20,
+                        spread: 0,
+                        color: Color32::from_black_alpha(100),
+                    })
+                    .show(ui, |ui| {
+                        ui.set_width(width);
+                        nesting_task_contents(
+                            ui,
+                            study,
+                            &mut self.nest_settings,
+                            self.settings_error.as_deref(),
+                        )
+                    })
+                    .inner
+            })
+            .inner;
+        self.nest_panel_open &= !close;
+        if self.nest_settings != previous
+            && let Some(path) = &self.settings_path
+        {
+            self.settings_error = settings::save(path, &self.nest_settings)
+                .err()
+                .map(|error| format!("Could not save settings · {error}"));
+        }
+        if run {
+            study.view.set_tool(Tool::Select);
+            study.start_nest(ctx, self.nest_settings);
+        }
+    }
+
+    fn show(&mut self, ctx: &egui::Context) {
+        while let Ok(batch) = self.arrivals.try_recv() {
+            self.new_study(batch.name).import(batch.profiles);
+        }
+        for study in &mut self.studies {
+            study.poll_nest();
+        }
+
+        let paths: Vec<_> = ctx.input(|input| {
+            input
+                .raw
+                .dropped_files
+                .iter()
+                .filter_map(|file| file.path.clone())
+                .collect()
+        });
+        if !paths.is_empty() {
+            if self.studies[self.active].nesting.is_some() {
+                self.new_study(None);
+            }
+            self.import_files(paths);
+        }
+
+        egui::TopBottomPanel::top("tabs")
+            .frame(chrome(Margin::symmetric(10, 5)))
+            .show(ctx, |ui| self.tabs(ui));
+        egui::TopBottomPanel::top("ribbon")
+            .frame(
+                Frame::new()
+                    .fill(PANEL)
+                    .stroke(Stroke::new(1.0_f32, BORDER))
+                    .inner_margin(Margin::symmetric(10, 6)),
+            )
+            .show(ctx, |ui| self.ribbon(ui));
+
+        let mut pointer = None;
+        egui::TopBottomPanel::bottom("status")
+            .exact_height(28.0)
+            .frame(chrome(Margin::symmetric(12, 4)))
+            .show(ctx, |ui| {
+                let study = &self.studies[self.active];
+                ui.horizontal(|ui| {
+                    if study.nesting.is_some() {
+                        ui.spinner();
+                    }
+                    ui.add(egui::Label::new(RichText::new(&study.status).size(12.0)).truncate())
+                        .on_hover_text(&study.status);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        match &self.api_address {
+                            Ok(address) => ui.label(
+                                RichText::new(format!("Local API  ·  {address}"))
+                                    .size(11.0)
+                                    .color(MUTED),
+                            ),
+                            Err(error) => ui
+                                .label(
+                                    RichText::new("Local API unavailable")
+                                        .size(11.0)
+                                        .color(Color32::LIGHT_RED),
+                                )
+                                .on_hover_text(error),
+                        };
+                    });
+                });
+            });
+
+        egui::SidePanel::left("study-browser")
+            .default_width(243.0)
+            .width_range(213.0..=340.0)
+            .frame(
+                Frame::new()
+                    .fill(PANEL)
+                    .inner_margin(Margin::symmetric(13, 14)),
+            )
+            .show(ctx, |ui| sidebar(ui, &mut self.studies[self.active]));
+
+        let canvas = egui::CentralPanel::default()
+            .frame(Frame::NONE)
+            .show(ctx, |ui| {
+                let study = &mut self.studies[self.active];
+                pointer = ui.push_id(study.id, |ui| viewport::show(ui, study)).inner;
+            })
+            .response
+            .rect;
+
+        self.nesting_panel(ctx, canvas);
+        self.shortcuts(ctx, pointer);
+    }
+}
+
+impl eframe::App for App {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.show(ctx);
+    }
+}
+
+fn nesting_task_contents(
+    ui: &mut Ui,
+    study: &Study,
+    settings: &mut NestSettings,
+    settings_error: Option<&str>,
+) -> (bool, bool) {
+    let mut close = false;
+    let mut run = false;
+    let header = Frame::new()
+        .fill(CHROME)
+        .corner_radius(CornerRadius {
+            nw: 9,
+            ne: 9,
+            sw: 0,
+            se: 0,
+        })
+        .inner_margin(Margin::symmetric(13, 9));
+    header
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let (icon, _) = ui.allocate_exact_size(vec2(20.0, 22.0), Sense::hover());
+                Icon::Nest.paint(ui.painter(), icon.center(), ACCENT);
+                ui.add(
+                    egui::Label::new(RichText::new("Auto nest").size(15.0).strong())
+                        .selectable(false),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    close = ui
+                        .add_sized(
+                            [24.0, 24.0],
+                            Button::new(RichText::new("×").size(17.0).color(MUTED)).frame(false),
+                        )
+                        .on_hover_text("Close task panel")
+                        .clicked();
+                });
+            });
+        })
+        .response
+        .on_hover_cursor(egui::CursorIcon::Grab);
+
+    task_divider(ui);
+    Frame::new()
+        .inner_margin(Margin::symmetric(14, 14))
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 9.0;
+            ui.add(egui::Label::new(RichText::new(&study.name).size(12.0).color(MUTED)).truncate())
+                .on_hover_text(&study.name);
+            ui.scope(|ui| {
+                let visuals = ui.visuals_mut();
+                visuals.widgets.inactive.bg_stroke =
+                    Stroke::new(1.0_f32, Color32::from_rgb(74, 91, 112));
+                visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, ACCENT);
+                visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, ACCENT);
+                visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT);
+                ui.spacing_mut().interact_size.y = 30.0;
+                task_field(ui, "Algorithm", |ui, width| {
+                    egui::ComboBox::from_id_salt("nesting-algorithm")
+                        .width(width)
+                        .selected_text(settings.algorithm.label())
+                        .show_ui(ui, |ui| {
+                            for algorithm in [Algorithm::BottomLeft, Algorithm::EdgeGuided] {
+                                ui.selectable_value(
+                                    &mut settings.algorithm,
+                                    algorithm,
+                                    algorithm.label(),
+                                )
+                                .on_hover_text(algorithm.description());
+                            }
+                        })
+                        .response
+                })
+                .on_hover_text(settings.algorithm.description());
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Spacing").size(12.0).strong().color(MUTED));
+                    task_divider(ui);
+                });
+                for (label, distance) in [
+                    ("Part gap", &mut settings.gap),
+                    ("Edge margin", &mut settings.margin),
+                ] {
+                    task_field(ui, label, |ui, width| {
+                        ui.add_sized(
+                            [width, 30.0],
+                            DragValue::new(distance)
+                                .range(0.0..=MAX_SPACING)
+                                .fixed_decimals(2)
+                                .speed(0.25)
+                                .suffix(" mm"),
+                        )
+                    });
+                }
+            });
+            if let Some(message) = settings_error {
+                ui.label(RichText::new(message).size(12.0).color(Color32::LIGHT_RED));
+            }
+        });
+
+    task_divider(ui);
+    let footer = Frame::new()
+        .fill(Color32::from_rgb(40, 52, 69))
+        .corner_radius(CornerRadius {
+            nw: 0,
+            ne: 0,
+            sw: 9,
+            se: 9,
+        })
+        .inner_margin(Margin::symmetric(13, 10));
+    footer.show(ui, |ui| {
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let busy = study.nesting.is_some();
+            ui.spacing_mut().button_padding = vec2(12.0, 5.0);
+            let action = ui.add_enabled(
+                !busy && !study.parts.is_empty(),
+                Button::new(RichText::new("Run nesting").strong())
+                    .fill(Color32::from_rgb(39, 84, 121))
+                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(76, 136, 179)))
+                    .min_size(vec2(105.0, 30.0)),
+            );
+            run = action.clicked();
+            if study.parts.is_empty() {
+                action.on_disabled_hover_text("Import profiles before running nesting");
+            }
+            close |= ui.add_sized([64.0, 30.0], Button::new("Close")).clicked();
+            if busy {
+                ui.spinner().on_hover_text("Nesting profiles…");
+            }
+        });
+    });
+    (close, run)
+}
+
+fn task_field(
+    ui: &mut Ui,
+    label: &str,
+    field: impl FnOnce(&mut Ui, f32) -> egui::Response,
+) -> egui::Response {
+    ui.horizontal(|ui| {
+        let label = ui
+            .allocate_ui_with_layout(
+                vec2(94.0, 30.0),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.set_min_width(94.0);
+                    ui.label(label)
+                },
+            )
+            .inner;
+        field(ui, ui.available_width()).labelled_by(label.id)
+    })
+    .inner
+}
+
+fn task_divider(ui: &mut Ui) {
+    let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+    ui.painter().hline(
+        line.x_range(),
+        line.center().y,
+        Stroke::new(1.0_f32, BORDER),
+    );
+}
+
+fn display_name(path: &Path) -> String {
+    path.file_stem()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn sidebar(ui: &mut Ui, study: &mut Study) {
+    ui.set_min_width(184.0);
+    let editable = study.nesting.is_none();
+    ui.label(RichText::new("Study browser").size(16.0).strong());
+    ui.add_space(5.0);
+    ui.add(
+        egui::TextEdit::singleline(&mut study.name)
+            .id(Id::new(("study-name", study.id)))
+            .desired_width(f32::INFINITY)
+            .hint_text("Study name"),
+    );
+    ui.add_space(16.0);
+    section_heading(ui, "Sheet");
+    let bounds = study.sheet.bounds;
+    ui.label(
+        RichText::new(format!("{:.1} × {:.1} mm", bounds.width(), bounds.height()))
+            .monospace()
+            .color(LABEL),
+    );
+    ui.add_space(10.0);
+    ui.separator();
+    ui.add_space(8.0);
+
+    ui.horizontal(|ui| {
+        section_heading(ui, "Profiles");
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.label(
+                RichText::new(study.parts.len().to_string())
+                    .monospace()
+                    .color(MUTED),
+            );
+        });
+    });
+    ui.add_space(4.0);
+    if study.parts.is_empty() {
+        ui.label(RichText::new("Import a DXF to add profiles.").color(MUTED));
+    }
+    ScrollArea::vertical()
+        .id_salt(("profile-list", study.id))
+        .max_height((ui.available_height() - 195.0).max(85.0))
+        .show(ui, |ui| {
+            for index in 0..study.parts.len() {
+                let part = &study.parts[index];
+                let label = format!("◇  {}", part.name);
+                let row = ui.add_enabled(
+                    editable,
+                    Button::selectable(study.selected.contains(&index), label)
+                        .min_size(vec2(ui.available_width(), 26.0))
+                        .truncate(),
+                );
+                let row = row.on_hover_text(part.name.as_ref());
+                if row.clicked() {
+                    let extend = ui.input(|input| input.modifiers.shift);
+                    study.select(Some(index), extend, false);
+                }
+            }
+        });
+    if !study.selected.is_empty() {
+        ui.add_space(10.0);
+        ui.separator();
+        ui.add_space(8.0);
+        section_heading(ui, &format!("{} selected", study.selected.len()));
+        if study.selected.len() == 1 {
+            let index = *study.selected.first().expect("single selected item");
+            ui.add_enabled_ui(editable, |ui| {
+                let part = &mut study.parts[index];
+                let changed = value(ui, "Center X", &mut part.position.x, -1e9..=1e9, " mm")
+                    | value(ui, "Center Y", &mut part.position.y, -1e9..=1e9, " mm")
+                    | value(ui, "Angle", &mut part.angle, -360.0..=360.0, "°");
+                if changed {
+                    study.status = "Updated profile transform".into();
+                }
+            });
+        }
+    }
+
+    ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+        ui.label(
+            RichText::new(
+                "Scroll zoom  ·  Middle-drag pan\nCtrl+left-drag orbit  ·  Shift-click select",
+            )
+            .size(11.0)
+            .color(MUTED),
+        );
+    });
+}
+
+fn section_heading(ui: &mut Ui, text: &str) {
+    ui.label(RichText::new(text).size(13.0).strong().color(LABEL));
+}
+
+fn value(
+    ui: &mut Ui,
+    label: &str,
+    number: &mut f64,
+    range: std::ops::RangeInclusive<f64>,
+    suffix: &str,
+) -> bool {
+    ui.horizontal(|ui| {
+        let label = ui.label(RichText::new(label).color(MUTED));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.add(
+                DragValue::new(number)
+                    .range(range)
+                    .fixed_decimals(2)
+                    .speed(0.25)
+                    .suffix(suffix),
+            )
+            .labelled_by(label.id)
+            .changed()
+        })
+        .inner
+    })
+    .inner
+}
+
+#[derive(Clone, Copy)]
+enum Edit {
+    Cut,
+    Copy,
+    Paste,
+    Delete,
+    Rotate,
+    SelectAll,
+}
+
+fn chrome(margin: Margin) -> Frame {
+    Frame::new().fill(CHROME).inner_margin(margin)
+}
+
+fn ribbon_separator(ui: &mut Ui) {
+    let (area, _) = ui.allocate_exact_size(vec2(8.0, 54.0), Sense::hover());
+    ui.painter().vline(
+        area.center().x,
+        area.y_range(),
+        Stroke::new(1.0_f32, BORDER),
+    );
+}
+
+fn ribbon_group(ui: &mut Ui, title: &str, width: f32, commands: impl FnOnce(&mut Ui)) {
+    ui.allocate_ui_with_layout(vec2(width, 54.0), Layout::top_down(Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.y = 1.0;
+        ui.horizontal_top(commands);
+        ui.label(RichText::new(title).size(10.0).color(MUTED));
+    });
+}
+
+fn command(
+    ui: &mut Ui,
+    icon: Icon,
+    label: &str,
+    tooltip: &str,
+    enabled: bool,
+    selected: bool,
+) -> bool {
+    let width = if label.len() > 7 { 74.0 } else { 51.0 };
+    let (rect, response) = ui.allocate_exact_size(
+        vec2(width, 44.0),
+        if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    let painter = ui.painter();
+    if selected || (enabled && response.hovered()) {
+        painter.rect_filled(
+            rect.shrink(1.0),
+            5.0,
+            if selected {
+                Color32::from_rgb(39, 68, 94)
+            } else {
+                BORDER
+            },
+        );
+    }
+    let ink = if enabled {
+        ACCENT
+    } else {
+        Color32::from_rgb(87, 105, 127)
+    };
+    icon.paint(painter, rect.center_top() + vec2(0.0, 15.0), ink);
+    painter.text(
+        rect.center_bottom() - vec2(0.0, 5.0),
+        Align2::CENTER_BOTTOM,
+        label,
+        egui::FontId::proportional(11.0),
+        if enabled {
+            LABEL
+        } else {
+            MUTED.gamma_multiply(0.65)
+        },
+    );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
+    response.on_hover_text(tooltip).clicked()
+}
+
+fn logo(ui: &Ui, center: Pos2) {
+    let painter = ui.painter();
+    let bounds = Rect::from_center_size(center, Vec2::splat(22.0));
+    painter.rect_filled(bounds, 5.0, Color32::from_rgb(42, 82, 112));
+    let path = [
+        (-6.0, 5.0),
+        (-6.0, -3.0),
+        (-2.0, -6.0),
+        (1.0, -6.0),
+        (6.0, -2.0),
+        (6.0, 5.0),
+    ]
+    .map(|(x, y)| center + vec2(x, y));
+    painter.add(Shape::closed_line(
+        path.to_vec(),
+        Stroke::new(1.3_f32, ACCENT),
+    ));
+    painter.circle_filled(center + vec2(1.0, 0.0), 2.0, ACCENT);
+}
+
+#[derive(Clone, Copy)]
+enum Icon {
+    Import,
+    Select,
+    Rectangle,
+    Polygon,
+    Nest,
+    Rotate,
+    Cut,
+    Copy,
+    Paste,
+    Top,
+    Orbit,
+    Fit,
+}
+
+impl Icon {
+    fn paint(self, painter: &egui::Painter, center: Pos2, color: Color32) {
+        let stroke = Stroke::new(1.55_f32, color);
+        let at = |x, y| center + vec2(x, y);
+        let line = |points: &[(f32, f32)]| {
+            painter.add(Shape::line(
+                points.iter().map(|&(x, y)| at(x, y)).collect(),
+                stroke,
+            ));
+        };
+        let box_at = |x, y, w, h| {
+            painter.rect_stroke(
+                Rect::from_min_size(at(x, y), vec2(w, h)),
+                1.0,
+                stroke,
+                egui::StrokeKind::Middle,
+            );
+        };
+        let circle = |x, y, radius| {
+            painter.circle_stroke(at(x, y), radius, stroke);
+        };
+
+        match self {
+            Self::Import => {
+                line(&[(-8.0, 1.0), (-8.0, 7.0), (8.0, 7.0), (8.0, 1.0)]);
+                line(&[(0.0, -8.0), (0.0, 3.0)]);
+                line(&[(-3.0, 0.0), (0.0, 3.0), (3.0, 0.0)]);
+            }
+            Self::Select => line(&[
+                (-5.0, 8.0),
+                (-5.0, -8.0),
+                (7.0, 2.0),
+                (1.0, 3.0),
+                (-1.0, 8.0),
+                (-5.0, 8.0),
+            ]),
+            Self::Rectangle => box_at(-8.0, -6.0, 16.0, 12.0),
+            Self::Polygon => line(&[
+                (-8.0, 7.0),
+                (-8.0, -2.0),
+                (-2.0, -8.0),
+                (7.0, -5.0),
+                (8.0, 7.0),
+                (-8.0, 7.0),
+            ]),
+            Self::Nest => {
+                box_at(-8.0, -8.0, 16.0, 16.0);
+                box_at(-4.5, 0.0, 3.0, 4.5);
+                box_at(1.5, -4.5, 3.0, 9.0);
+            }
+            Self::Rotate => {
+                line(&[
+                    (6.0, -4.0),
+                    (2.0, -7.0),
+                    (-3.0, -7.0),
+                    (-7.0, -3.0),
+                    (-7.0, 2.0),
+                    (-4.0, 6.0),
+                    (1.0, 7.0),
+                    (6.0, 4.0),
+                ]);
+                line(&[(1.0, -4.0), (6.0, -4.0), (6.0, -9.0)]);
+            }
+            Self::Cut => {
+                circle(-5.0, 5.0, 2.5);
+                circle(5.0, 5.0, 2.5);
+                line(&[(-3.0, 3.0), (7.0, -7.0)]);
+                line(&[(3.0, 3.0), (-7.0, -7.0)]);
+            }
+            Self::Copy => {
+                line(&[
+                    (-6.0, 3.0),
+                    (-8.0, 3.0),
+                    (-8.0, -8.0),
+                    (3.0, -8.0),
+                    (3.0, -6.0),
+                ]);
+                box_at(-4.0, -4.0, 11.0, 12.0);
+            }
+            Self::Paste => {
+                box_at(-6.0, -6.0, 12.0, 14.0);
+                box_at(-3.0, -8.0, 6.0, 4.0);
+                line(&[(-3.0, 1.0), (3.0, 1.0)]);
+                line(&[(-3.0, 4.0), (2.0, 4.0)]);
+            }
+            Self::Top => {
+                box_at(-7.0, -7.0, 14.0, 14.0);
+                circle(0.0, 0.0, 2.8);
+            }
+            Self::Orbit => {
+                circle(0.0, 0.0, 6.5);
+                line(&[
+                    (-9.0, 2.0),
+                    (-7.0, 5.0),
+                    (-2.0, 5.0),
+                    (3.0, 2.0),
+                    (8.0, -2.0),
+                    (9.0, -5.0),
+                ]);
+            }
+            Self::Fit => {
+                for (x, y) in [(-1.0, -1.0), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)] {
+                    line(&[(x * 3.0, y * 8.0), (x * 8.0, y * 8.0), (x * 8.0, y * 3.0)]);
+                }
+                box_at(-3.0, -3.0, 6.0, 6.0);
+            }
+        }
+    }
+}
+
+fn style(ctx: &egui::Context) {
+    let mut visuals = egui::Visuals::dark();
+    visuals.panel_fill = PANEL;
+    visuals.window_fill = PANEL;
+    visuals.extreme_bg_color = CHROME;
+    visuals.override_text_color = Some(LABEL);
+    visuals.selection.bg_fill = Color32::from_rgb(42, 78, 107);
+    visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT);
+    for widget in [
+        &mut visuals.widgets.inactive,
+        &mut visuals.widgets.hovered,
+        &mut visuals.widgets.active,
+        &mut visuals.widgets.noninteractive,
+    ] {
+        widget.bg_stroke = Stroke::new(1.0_f32, BORDER);
+        widget.corner_radius = CornerRadius::same(4);
+    }
+    visuals.widgets.inactive.bg_fill = CHROME;
+    visuals.widgets.inactive.weak_bg_fill = CHROME;
+    visuals.widgets.hovered.bg_fill = BORDER;
+    visuals.widgets.hovered.weak_bg_fill = BORDER;
+    visuals.widgets.active.bg_fill = Color32::from_rgb(43, 76, 103);
+    visuals.widgets.active.weak_bg_fill = visuals.widgets.active.bg_fill;
+    ctx.set_visuals(visuals);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::geometry::{ORIGIN, rectangle, xy};
+
+    fn test_app() -> App {
+        let (_sender, arrivals) = mpsc::sync_channel(1);
+        App {
+            studies: vec![Study::new(1, "Source".into())],
+            active: 0,
+            next_id: 2,
+            clipboard: Vec::new(),
+            arrivals,
+            api_address: Ok(String::new()),
+            nest_panel_open: false,
+            nest_settings: NestSettings::default(),
+            settings_path: None,
+            settings_error: None,
+        }
+    }
+
+    #[test]
+    fn keyboard_cut_and_paste_move_profiles_between_study_tabs() {
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        let mut a = Profile::new("A", rectangle(ORIGIN, xy(20.0, 10.0)));
+        let mut b = a.clone();
+        a.angle = 90.0;
+        b.position.x += 40.0;
+        app.studies[0].append(vec![a, b]);
+        let _ = ctx.run(
+            egui::RawInput {
+                events: vec![egui::Event::Cut],
+                ..Default::default()
+            },
+            |ctx| {
+                app.shortcuts(ctx, None);
+            },
+        );
+        assert!(app.studies[0].parts.is_empty());
+        assert!(app.studies[0].selected.is_empty());
+
+        app.new_study(Some("Destination".into()));
+        let _ = ctx.run(
+            egui::RawInput {
+                events: vec![egui::Event::Paste(CLIPBOARD_LABEL.into())],
+                ..Default::default()
+            },
+            |ctx| {
+                app.shortcuts(ctx, Some(xy(60.0, 50.0)));
+            },
+        );
+        let destination = &app.studies[1];
+        assert_eq!(destination.selected.len(), 2);
+        assert_eq!(destination.parts[0].angle, 90.0);
+        let delta = destination.parts[1].position - destination.parts[0].position;
+        assert_eq!(delta, xy(40.0, 0.0));
+    }
+
+    #[test]
+    fn nesting_task_moves_and_runs_with_settings_shared_between_tabs() {
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        let directory = tempfile::tempdir().unwrap();
+        let preferences = directory.path().join("nesting.json");
+        app.settings_path = Some(preferences.clone());
+        let part = Profile::new("Part", rectangle(ORIGIN, xy(30.0, 20.0)));
+        app.studies[0].import(vec![part.clone()]);
+
+        let frame = |app: &mut App, events| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1250.0, 820.0))),
+                events,
+                ..Default::default()
+            };
+            ctx.run(input, |ctx| app.show(ctx))
+        };
+        let press = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let click = |app: &mut App, pos| {
+            frame(app, vec![egui::Event::PointerMoved(pos)]);
+            frame(app, vec![press(pos, true)]);
+            frame(app, vec![press(pos, false)]);
+            frame(app, vec![])
+        };
+        let text_position = |output: &egui::FullOutput, label: &str| {
+            output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    Shape::Text(text) if text.galley.text() == label => {
+                        Some(text.pos + text.galley.size() / 2.0)
+                    }
+                    _ => None,
+                })
+                .next_back()
+                .unwrap_or_else(|| panic!("Missing UI label {label:?}"))
+        };
+
+        frame(&mut app, vec![]);
+        let start = frame(&mut app, vec![]);
+        let opened = click(&mut app, text_position(&start, "Auto nest"));
+        assert!(app.nest_panel_open);
+        assert!(app.studies[0].nesting.is_none());
+        let title = text_position(&opened, "Auto nest");
+        assert!(title.x > 900.0);
+        let left = title - vec2(480.0, 0.0);
+        frame(&mut app, vec![egui::Event::PointerMoved(title)]);
+        frame(&mut app, vec![press(title, true)]);
+        frame(&mut app, vec![egui::Event::PointerMoved(left)]);
+        frame(&mut app, vec![press(left, false)]);
+        let moved = frame(&mut app, vec![]);
+        assert!(text_position(&moved, "Auto nest").x < title.x - 400.0);
+
+        let menu = click(&mut app, text_position(&moved, "Bottom-left grid"));
+        click(&mut app, text_position(&menu, "Edge-guided"));
+        assert_eq!(
+            settings::load(&preferences).unwrap().algorithm,
+            Algorithm::EdgeGuided
+        );
+
+        let study = app.new_study(Some("Second study".into()));
+        study.import(vec![part]);
+        let second = frame(&mut app, vec![]);
+        assert!(text_position(&second, "Edge-guided").x < 900.0);
+        click(&mut app, text_position(&second, "Run nesting"));
+        assert!(app.studies[0].nesting.is_none());
+        assert!(
+            app.studies[1].nesting.is_some() || app.studies[1].status.starts_with("Nested all")
+        );
+
+        let running = frame(&mut app, vec![]);
+        let closed = click(&mut app, text_position(&running, "Close"));
+        assert!(!app.nest_panel_open);
+        let reopened = click(&mut app, text_position(&closed, "Auto nest"));
+        assert!(app.nest_panel_open);
+        assert!(text_position(&reopened, "Auto nest").x < title.x - 400.0);
+        click(&mut app, text_position(&reopened, "×"));
+        assert!(!app.nest_panel_open);
+    }
+}

@@ -1,0 +1,106 @@
+use std::sync::Arc;
+
+use geo::{
+    Area, BoundingRect, Coord, Intersects, LineString, MapCoords, Point, Polygon, Rect, Triangle,
+    TriangulateEarcut, Validation,
+};
+
+pub type XY = Coord<f64>;
+pub const ORIGIN: XY = XY { x: 0.0, y: 0.0 };
+
+pub fn xy(x: f64, y: f64) -> XY {
+    XY { x, y }
+}
+
+pub fn rectangle(a: XY, b: XY) -> Polygon {
+    let bounds = Rect::new(a, b);
+    bounds.to_polygon()
+}
+
+pub fn polygon(points: Vec<XY>) -> Result<Polygon, String> {
+    let shape = Polygon::new(LineString::new(points), vec![]);
+    shape
+        .check_validation()
+        .map_err(|error| error.to_string())?;
+    if shape.unsigned_area() <= f64::EPSILON {
+        return Err("A boundary must enclose a positive area".into());
+    }
+    Ok(shape)
+}
+
+#[derive(Clone, Debug)]
+pub struct Outline {
+    pub shape: Polygon,
+    pub bounds: Rect,
+    pub triangles: Vec<Triangle>,
+}
+
+impl Outline {
+    pub fn new(shape: Polygon) -> Self {
+        Self {
+            bounds: shape.bounding_rect().expect("nonempty outline"),
+            triangles: shape.earcut_triangles(),
+            shape,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Profile {
+    pub name: Arc<str>,
+    pub outline: Arc<Outline>,
+    pub position: XY,
+    pub angle: f64,
+}
+
+impl Profile {
+    pub fn new(name: &str, shape: Polygon) -> Self {
+        let center = shape.bounding_rect().expect("nonempty profile").center();
+        Self {
+            name: Arc::from(name),
+            outline: Arc::new(Outline::new(shape.map_coords(|point| point - center))),
+            position: center,
+            angle: 0.0,
+        }
+    }
+
+    pub fn transform(&self, point: XY) -> XY {
+        rotate(point, self.angle) + self.position
+    }
+
+    pub fn hit(&self, point: XY) -> bool {
+        let local = rotate(point - self.position, -self.angle);
+        self.outline.shape.intersects(&Point::from(local))
+    }
+
+    pub fn bounds(&self) -> Rect {
+        let bounds = self.outline.bounds;
+        let points = corners(bounds).map(|point| self.transform(point));
+        bounds_of(&points)
+    }
+}
+
+pub fn rotate(point: XY, angle: f64) -> XY {
+    let (sin, cos) = angle.to_radians().sin_cos();
+    xy(cos * point.x - sin * point.y, sin * point.x + cos * point.y)
+}
+
+pub fn corners(bounds: Rect) -> [XY; 4] {
+    let min = bounds.min();
+    let max = bounds.max();
+    [min, xy(max.x, min.y), max, xy(min.x, max.y)]
+}
+
+pub fn bounds_of(points: &[XY]) -> Rect {
+    let mut min = points[0];
+    let mut max = min;
+    for point in points {
+        min = xy(min.x.min(point.x), min.y.min(point.y));
+        max = xy(max.x.max(point.x), max.y.max(point.y));
+    }
+    Rect::new(min, max)
+}
+
+pub fn union(a: Rect, b: Rect) -> Rect {
+    bounds_of(&[a.min(), a.max(), b.min(), b.max()])
+}

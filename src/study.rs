@@ -1,0 +1,196 @@
+use std::{
+    collections::BTreeSet,
+    sync::mpsc::{self, Receiver, TryRecvError},
+    thread,
+};
+
+use eframe::egui;
+use geo::Rect;
+
+use crate::{
+    geometry::{ORIGIN, Outline, Profile, XY, rectangle, rotate, union, xy},
+    nesting::{NestResult, NestSettings, nest},
+    viewport::View,
+};
+
+pub struct Study {
+    pub id: u64,
+    pub name: String,
+    pub sheet: Outline,
+    pub parts: Vec<Profile>,
+    pub selected: BTreeSet<usize>,
+    pub view: View,
+    pub status: String,
+    pub nesting: Option<Receiver<NestResult>>,
+}
+
+impl Study {
+    pub fn new(id: u64, name: String) -> Self {
+        Self {
+            id,
+            name,
+            sheet: Outline::new(rectangle(ORIGIN, xy(300.0, 200.0))),
+            parts: Vec::new(),
+            selected: BTreeSet::new(),
+            view: View::default(),
+            status: "Ready".into(),
+            nesting: None,
+        }
+    }
+
+    pub fn bounds(&self) -> Rect {
+        self.parts.iter().fold(self.sheet.bounds, |bounds, part| {
+            union(bounds, part.bounds())
+        })
+    }
+
+    pub fn append(&mut self, parts: Vec<Profile>) {
+        let start = self.parts.len();
+        self.parts.extend(parts);
+        self.selected = (start..self.parts.len()).collect();
+    }
+
+    pub fn import(&mut self, mut parts: Vec<Profile>) {
+        if parts.is_empty() {
+            return;
+        }
+        let count = parts.len();
+        let mut x = self.bounds().max().x + 12.0;
+        for part in &mut parts {
+            let bounds = part.outline.bounds;
+            part.position = xy(x, self.sheet.bounds.min().y) - bounds.min();
+            x += bounds.width() + 8.0;
+        }
+        self.append(parts);
+        self.view.request_fit();
+        self.status = format!(
+            "Imported {count} {}",
+            if count == 1 { "profile" } else { "profiles" }
+        );
+    }
+
+    pub fn select(&mut self, hit: Option<usize>, extend: bool, dragging: bool) {
+        if let Some(index) = hit {
+            if extend {
+                if !dragging && self.selected.remove(&index) {
+                    return;
+                }
+            } else if !dragging || !self.selected.contains(&index) {
+                self.selected.clear();
+            }
+            self.selected.insert(index);
+        } else if !extend {
+            self.selected.clear();
+        }
+    }
+
+    pub fn take_selected(&mut self) -> Vec<Profile> {
+        let selected = std::mem::take(&mut self.selected);
+        let mut original_index = 0;
+        self.parts
+            .extract_if(.., |_| {
+                let remove = selected.contains(&original_index);
+                original_index += 1;
+                remove
+            })
+            .collect()
+    }
+
+    pub fn rotate_selected(&mut self, angle: f64) {
+        let Some(pivot) = self
+            .selected
+            .iter()
+            .map(|&index| self.parts[index].bounds())
+            .reduce(union)
+            .map(|bounds| bounds.center())
+        else {
+            return;
+        };
+        for &index in &self.selected {
+            let part = &mut self.parts[index];
+            part.position = pivot + rotate(part.position - pivot, angle);
+            part.angle = (part.angle + angle).rem_euclid(360.0);
+        }
+        self.status = "Rotated selection".into();
+    }
+
+    pub fn start_nest(&mut self, ctx: &egui::Context, settings: NestSettings) {
+        if self.parts.is_empty() || self.nesting.is_some() {
+            return;
+        }
+        let (sender, receiver) = mpsc::channel();
+        let sheet = self.sheet.clone();
+        let parts = self.parts.clone();
+        let ctx = ctx.clone();
+        match thread::Builder::new()
+            .name("automatic-nesting".into())
+            .spawn(move || {
+                let result = nest(&sheet, parts, settings);
+                let _ = sender.send(result);
+                ctx.request_repaint();
+            }) {
+            Ok(_) => {
+                self.nesting = Some(receiver);
+                self.status = "Nesting profiles…".into();
+            }
+            Err(error) => self.status = format!("Could not start nesting · {error}"),
+        }
+    }
+
+    pub fn poll_nest(&mut self) {
+        let Some(receiver) = &self.nesting else {
+            return;
+        };
+        match receiver.try_recv() {
+            Ok(result) => {
+                self.parts = result.profiles;
+                self.selected.clear();
+                let total = self.parts.len();
+                self.status = if result.placed == total {
+                    format!(
+                        "Nested all {total} {}",
+                        if total == 1 { "profile" } else { "profiles" }
+                    )
+                } else {
+                    format!(
+                        "Nested {} of {total} · {} outside sheet",
+                        result.placed,
+                        total - result.placed
+                    )
+                };
+                self.view.request_fit();
+                self.nesting = None;
+            }
+            Err(TryRecvError::Disconnected) => {
+                self.status = "Nesting stopped before completing".into();
+                self.nesting = None;
+            }
+            Err(TryRecvError::Empty) => (),
+        }
+    }
+}
+
+pub fn paste_parts(study: &mut Study, copied: &[Profile], target: XY) {
+    let Some(bounds) = copied.iter().map(Profile::bounds).reduce(union) else {
+        return;
+    };
+    let offset = target - bounds.center();
+    let parts = copied
+        .iter()
+        .cloned()
+        .map(|mut part| {
+            part.position = part.position + offset;
+            part
+        })
+        .collect();
+    study.append(parts);
+    study.status = format!(
+        "Pasted {} {}",
+        copied.len(),
+        if copied.len() == 1 {
+            "profile"
+        } else {
+            "profiles"
+        }
+    );
+}

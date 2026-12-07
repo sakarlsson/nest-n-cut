@@ -1,0 +1,846 @@
+use std::f64::consts::FRAC_PI_2;
+
+use eframe::egui::{
+    self, Align2, Color32, CursorIcon, FontId, Key, Mesh, Painter, PointerButton, Pos2, Rect,
+    Response, Sense, Shape, Stroke, Ui, vec2,
+};
+
+use crate::{
+    geometry::{ORIGIN, Outline, XY, bounds_of, corners, polygon, rectangle, rotate, xy},
+    study::Study,
+};
+
+pub const ACCENT: Color32 = Color32::from_rgb(89, 187, 241);
+pub const MUTED: Color32 = Color32::from_rgb(153, 170, 190);
+const CANVAS: Color32 = Color32::from_rgb(30, 40, 54);
+const GRID: Color32 = Color32::from_rgb(40, 53, 70);
+const MAJOR: Color32 = Color32::from_rgb(53, 69, 89);
+const STOCK: Color32 = Color32::from_rgb(113, 145, 178);
+const PART: Color32 = Color32::from_rgb(186, 212, 232);
+const NEAR_DEPTH: f64 = 0.05;
+
+#[derive(Default, PartialEq, Eq, Clone, Copy)]
+pub enum Tool {
+    #[default]
+    Select,
+    Rectangle,
+    Polygon,
+}
+
+#[derive(Default)]
+enum Gesture {
+    #[default]
+    None,
+    Move {
+        start: XY,
+        last: XY,
+    },
+    SheetRect {
+        start: XY,
+        end: XY,
+    },
+}
+
+pub struct View {
+    pub tool: Tool,
+    pub target: XY,
+    pub orbit: bool,
+    polygon: Vec<XY>,
+    gesture: Gesture,
+    primary_orbit: bool,
+    fit: bool,
+    scale: f64,
+    yaw: f64,
+    pitch: f64,
+}
+
+impl Default for View {
+    fn default() -> Self {
+        Self {
+            tool: Tool::Select,
+            target: ORIGIN,
+            orbit: false,
+            polygon: Vec::new(),
+            gesture: Gesture::None,
+            primary_orbit: false,
+            fit: true,
+            scale: 1.0,
+            yaw: 0.0,
+            pitch: 0.0,
+        }
+    }
+}
+
+impl View {
+    pub fn request_fit(&mut self) {
+        self.fit = true;
+    }
+
+    pub fn set_tool(&mut self, tool: Tool) {
+        self.tool = tool;
+        self.polygon.clear();
+        self.gesture = Gesture::None;
+        if tool != Tool::Select {
+            self.set_orbit(false);
+        }
+    }
+
+    pub fn set_orbit(&mut self, orbit: bool) {
+        self.orbit = orbit;
+        self.yaw = if orbit { 34.0 } else { 0.0 };
+        self.pitch = if orbit { 0.72 } else { 0.0 };
+        if orbit {
+            self.set_tool(Tool::Select);
+        }
+    }
+
+    fn project_delta(&self, point: XY, z: f64) -> XY {
+        let rotated = rotate(point, self.yaw);
+        xy(
+            rotated.x,
+            rotated.y * self.pitch.cos() + z * self.pitch.sin(),
+        )
+    }
+
+    fn camera(&self, rect: Rect) -> Camera {
+        let (sin, cos) = self.pitch.sin_cos();
+        // Keep the plane's horizon beyond the viewport, including at a steep tilt.
+        let focal = (0.9 * f64::from(rect.width().max(rect.height())))
+            .max(0.85 * f64::from(rect.height()) * (sin / cos).abs())
+            .max(1.0);
+        Camera {
+            center: rect.center(),
+            target: self.target,
+            scale: self.scale,
+            yaw: self.yaw,
+            cos_pitch: cos,
+            depth_slope: sin / focal,
+        }
+    }
+
+    fn fit_bounds(&mut self, study_bounds: geo::Rect, rect: Rect) {
+        self.target = study_bounds.center();
+        let camera = self.camera(rect);
+        let half_width = 0.5 * f64::from((rect.width() - 150.0).max(100.0));
+        let half_height = 0.5 * f64::from((rect.height() - 136.0).max(100.0));
+        let mut scale: f64 = 2000.0;
+        for point in corners(study_bounds) {
+            let rotated = rotate(point - self.target, self.yaw);
+            let slope = rotated.y * camera.depth_slope;
+            // Each screen coordinate must satisfy |scale * coordinate| <= limit * depth.
+            for (coordinate, limit) in [
+                (rotated.x, half_width),
+                (rotated.y * camera.cos_pitch, half_height),
+            ] {
+                let bound = coordinate.abs() - limit * slope;
+                if bound > 0.0 {
+                    scale = scale.min(limit / bound);
+                }
+            }
+            if slope < 0.0 {
+                scale = scale.min((1.0 - NEAR_DEPTH) / -slope);
+            }
+        }
+        self.scale = scale.max(1e-8);
+        self.fit = false;
+    }
+}
+
+struct Camera {
+    center: Pos2,
+    target: XY,
+    scale: f64,
+    yaw: f64,
+    cos_pitch: f64,
+    depth_slope: f64,
+}
+
+#[derive(Clone, Copy)]
+struct Projected {
+    image: XY,
+    depth: f64,
+}
+
+impl Projected {
+    fn screen(self, center: Pos2) -> Pos2 {
+        center
+            + vec2(
+                (self.image.x / self.depth) as f32,
+                (-self.image.y / self.depth) as f32,
+            )
+    }
+
+    fn visible(self) -> bool {
+        self.depth >= NEAR_DEPTH
+    }
+
+    // Interpolate before the perspective divide, where the edge is still linear.
+    fn cross_near(self, other: Self) -> Self {
+        let t = (NEAR_DEPTH - self.depth) / (other.depth - self.depth);
+        Self {
+            image: self.image + (other.image - self.image) * t,
+            depth: NEAR_DEPTH,
+        }
+    }
+}
+
+impl Camera {
+    fn project(&self, point: XY) -> Projected {
+        let point = rotate(point - self.target, self.yaw) * self.scale;
+        Projected {
+            image: xy(point.x, point.y * self.cos_pitch),
+            depth: 1.0 + point.y * self.depth_slope,
+        }
+    }
+
+    fn screen(&self, point: XY) -> Option<Pos2> {
+        let projected = self.project(point);
+        projected.visible().then(|| projected.screen(self.center))
+    }
+
+    fn world(&self, point: Pos2) -> Option<XY> {
+        let offset = point - self.center;
+        let y = -f64::from(offset.y);
+        let denominator = self.cos_pitch - y * self.depth_slope;
+        if denominator <= 0.0 {
+            return None;
+        }
+        let rotated_y = y / denominator;
+        let depth = 1.0 + rotated_y * self.depth_slope;
+        (depth >= NEAR_DEPTH).then(|| {
+            let point = xy(f64::from(offset.x) * depth, rotated_y) / self.scale;
+            self.target + rotate(point, -self.yaw)
+        })
+    }
+
+    fn segment(&self, a: Projected, b: Projected) -> Option<[Pos2; 2]> {
+        let (a, b) = match (a.visible(), b.visible()) {
+            (true, true) => (a, b),
+            (true, false) => (a, a.cross_near(b)),
+            (false, true) => (a.cross_near(b), b),
+            (false, false) => return None,
+        };
+        Some([a.screen(self.center), b.screen(self.center)])
+    }
+}
+
+pub fn show(ui: &mut Ui, study: &mut Study) -> Option<XY> {
+    let (response, painter) = ui.allocate_painter(ui.available_size(), Sense::click_and_drag());
+    let rect = response.rect;
+    if study.view.fit {
+        study.view.fit_bounds(study.bounds(), rect);
+    }
+
+    let hover = response.hover_pos();
+    let pointer = ui.input(|input| input.pointer.interact_pos());
+    let (delta, left_down, control_press) = ui.input(|input| {
+        let control_press = input.events.iter().rev().find_map(|event| match event {
+            egui::Event::PointerButton {
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers,
+                ..
+            } => Some(modifiers.ctrl),
+            _ => None,
+        });
+        (
+            input.pointer.delta(),
+            input.pointer.primary_down(),
+            control_press,
+        )
+    });
+    let view = &mut study.view;
+    if let Some(ctrl) = control_press {
+        view.primary_orbit = ctrl && view.tool == Tool::Select;
+    }
+    if let Some(mouse) = hover {
+        let zoom = ui.input(|input| {
+            let scroll = f64::from(input.smooth_scroll_delta.y);
+            f64::from(input.zoom_delta()) * (scroll * 0.005).exp()
+        });
+        if zoom.is_finite() && zoom != 1.0 {
+            let anchor = view.camera(rect).world(mouse);
+            view.scale = (view.scale * zoom).clamp(1e-8, 2000.0);
+            if let Some((before, after)) = anchor.zip(view.camera(rect).world(mouse)) {
+                view.target = view.target + before - after;
+            }
+        }
+    }
+
+    if response.dragged_by(PointerButton::Middle)
+        && let Some(mouse) = pointer
+    {
+        let camera = view.camera(rect);
+        if let Some((before, after)) = camera.world(mouse - delta).zip(camera.world(mouse)) {
+            view.target = view.target + before - after;
+        }
+        ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+    }
+    let orbiting = view.tool == Tool::Select
+        && (response.dragged_by(PointerButton::Secondary)
+            || (view.primary_orbit && response.dragged_by(PointerButton::Primary)));
+    if orbiting {
+        view.orbit = true;
+        view.yaw = (view.yaw + f64::from(delta.x) * 0.45).rem_euclid(360.0);
+        view.pitch =
+            (view.pitch - f64::from(delta.y) * 0.008).clamp(-FRAC_PI_2 + 0.14, FRAC_PI_2 - 0.14);
+        ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+    }
+    let suppress_edit = view.primary_orbit || orbiting;
+    if !left_down {
+        view.primary_orbit = false;
+    }
+    let camera = view.camera(rect);
+    if study.nesting.is_none() && !suppress_edit {
+        let start = ui.input(|input| input.pointer.press_origin()).or(pointer);
+        edit(ui, &response, study, &camera, start, pointer);
+    }
+
+    painter.rect_filled(rect, 0.0, CANVAS);
+    paint_grid(&painter, &camera, rect);
+    paint_outline(
+        &painter,
+        &study.sheet,
+        &camera,
+        |p| p,
+        Color32::from_rgba_unmultiplied(79, 125, 162, 34),
+        Stroke::new(1.5_f32, STOCK),
+    );
+    for (index, part) in study.parts.iter().enumerate() {
+        let selected = study.selected.contains(&index);
+        let stroke = if selected {
+            Stroke::new(2.0_f32, ACCENT)
+        } else {
+            Stroke::new(1.35_f32, PART)
+        };
+        let fill = if selected {
+            Color32::from_rgb(53, 111, 150)
+        } else {
+            Color32::from_rgb(76, 105, 131)
+        };
+        paint_outline(
+            &painter,
+            &part.outline,
+            &camera,
+            |p| part.transform(p),
+            fill,
+            stroke,
+        );
+    }
+
+    if study.parts.is_empty()
+        && study.view.tool == Tool::Select
+        && let Some(center) = camera.screen(study.sheet.bounds.center())
+    {
+        painter.text(
+            center,
+            Align2::CENTER_CENTER,
+            "Drop DXF files here",
+            FontId::proportional(15.0),
+            MUTED,
+        );
+    }
+
+    let world = hover.and_then(|point| camera.world(point));
+    paint_draft(&painter, &study.view, &camera, world.map(snapped));
+    paint_axes(&painter, &study.view, rect);
+    world
+}
+
+fn snapped(point: XY) -> XY {
+    xy(point.x.round(), point.y.round())
+}
+
+fn edit(
+    ui: &mut Ui,
+    response: &Response,
+    study: &mut Study,
+    camera: &Camera,
+    press: Option<Pos2>,
+    pointer: Option<Pos2>,
+) {
+    let world = pointer.and_then(|point| camera.world(point));
+    let tool = study.view.tool;
+    if tool != Tool::Select {
+        if response.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
+        }
+        let cancel = ui.input(|input| input.key_pressed(Key::Escape));
+        if cancel {
+            study.view.set_tool(Tool::Select);
+            study.status = "Sheet drawing cancelled".into();
+            return;
+        }
+    }
+
+    let clicked = response.clicked_by(PointerButton::Primary);
+    let stopped = response.drag_stopped_by(PointerButton::Primary);
+    if !stopped && !response.dragged_by(PointerButton::Primary) {
+        study.view.gesture = Gesture::None;
+    }
+    match tool {
+        Tool::Select => {
+            let extend = ui.input(|input| input.modifiers.shift);
+            let started = response.drag_started_by(PointerButton::Primary);
+            if clicked || started {
+                let origin = if started {
+                    press.and_then(|point| camera.world(point))
+                } else {
+                    world
+                };
+                let hit =
+                    origin.and_then(|point| study.parts.iter().rposition(|part| part.hit(point)));
+                study.select(hit, extend, started);
+                if let (Some(_), Some(start)) = (hit, origin)
+                    && started
+                {
+                    study.view.gesture = Gesture::Move { start, last: start };
+                }
+            }
+            if let (Gesture::Move { start, last }, Some(point)) = (&mut study.view.gesture, world) {
+                let delta = point - *last;
+                for &index in &study.selected {
+                    let part = &mut study.parts[index];
+                    part.position = part.position + delta;
+                }
+                *last = point;
+                if stopped || !ui.input(|input| input.pointer.primary_down()) {
+                    if *start != point {
+                        study.status = "Moved selection".into();
+                    }
+                    study.view.gesture = Gesture::None;
+                } else {
+                    ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+                }
+            }
+        }
+        Tool::Rectangle => {
+            if response.drag_started_by(PointerButton::Primary)
+                && let Some(start) = press.and_then(|point| camera.world(point))
+            {
+                let start = snapped(start);
+                study.view.gesture = Gesture::SheetRect { start, end: start };
+            }
+            if let (Gesture::SheetRect { start, end }, Some(point)) =
+                (&mut study.view.gesture, world)
+            {
+                *end = snapped(point);
+                if stopped {
+                    if (start.x - end.x).abs() >= 1.0 && (start.y - end.y).abs() >= 1.0 {
+                        let sheet = rectangle(*start, *end);
+                        apply_sheet(study, sheet);
+                    } else {
+                        study.view.gesture = Gesture::None;
+                        study.status = "Draw a rectangle at least 1 mm on each side".into();
+                    }
+                }
+            }
+            if !ui.input(|input| input.pointer.primary_down()) {
+                study.view.gesture = Gesture::None;
+            }
+        }
+        Tool::Polygon => {
+            let points = &study.view.polygon;
+            let enter =
+                !ui.ctx().wants_keyboard_input() && ui.input(|input| input.key_pressed(Key::Enter));
+            let close = pointer.is_some_and(|mouse| {
+                points.len() >= 3
+                    && camera
+                        .screen(points[0])
+                        .is_some_and(|first| mouse.distance(first) < 9.0)
+            });
+            if enter || (clicked && close) {
+                match polygon(study.view.polygon.clone()) {
+                    Ok(shape) => apply_sheet(study, shape),
+                    Err(message) => study.status = format!("Sheet boundary · {message}"),
+                }
+            } else if clicked
+                && let Some(point) = world.map(snapped)
+                && points.last() != Some(&point)
+            {
+                study.view.polygon.push(point);
+            } else if response.clicked_by(PointerButton::Secondary)
+                || (!ui.ctx().wants_keyboard_input()
+                    && ui.input(|input| input.key_pressed(Key::Backspace)))
+            {
+                study.view.polygon.pop();
+            }
+        }
+    }
+}
+
+fn apply_sheet(study: &mut Study, shape: geo::Polygon) {
+    study.sheet = Outline::new(shape);
+    study.view.set_tool(Tool::Select);
+    study.status = "Sheet boundary updated".into();
+}
+
+fn paint_outline(
+    painter: &Painter,
+    outline: &Outline,
+    camera: &Camera,
+    transform: impl Fn(XY) -> XY,
+    fill: Color32,
+    stroke: Stroke,
+) {
+    let project = |point| camera.project(transform(point));
+    let mut mesh = Mesh::default();
+    for triangle in &outline.triangles {
+        let points = triangle.to_array().map(project);
+        let mut polygon = [points[0]; 4];
+        let mut count = 0;
+        let mut previous = points[2];
+        for point in points {
+            if previous.visible() != point.visible() {
+                polygon[count] = previous.cross_near(point);
+                count += 1;
+            }
+            if point.visible() {
+                polygon[count] = point;
+                count += 1;
+            }
+            previous = point;
+        }
+        if count < 3 {
+            continue;
+        }
+        let base = mesh.vertices.len() as u32;
+        for point in &polygon[..count] {
+            mesh.colored_vertex(point.screen(camera.center), fill);
+        }
+        mesh.add_triangle(base, base + 1, base + 2);
+        if count == 4 {
+            mesh.add_triangle(base, base + 2, base + 3);
+        }
+    }
+    painter.add(Shape::mesh(mesh));
+
+    for ring in std::iter::once(outline.shape.exterior()).chain(outline.shape.interiors()) {
+        let points: Vec<_> = ring.0.iter().copied().map(project).collect();
+        if points.iter().all(|point| point.visible()) {
+            let screen = points[..points.len() - 1]
+                .iter()
+                .map(|point| point.screen(camera.center))
+                .collect();
+            painter.add(Shape::closed_line(screen, stroke));
+        } else {
+            for pair in points.windows(2) {
+                if let Some(segment) = camera.segment(pair[0], pair[1]) {
+                    painter.line_segment(segment, stroke);
+                }
+            }
+        }
+    }
+}
+
+fn paint_grid(painter: &Painter, camera: &Camera, rect: Rect) {
+    let points = [
+        rect.left_top(),
+        rect.right_top(),
+        rect.left_bottom(),
+        rect.right_bottom(),
+    ];
+    let corners: Vec<_> = points
+        .into_iter()
+        .filter_map(|point| camera.world(point))
+        .collect();
+    if corners.is_empty() {
+        return;
+    }
+    let bounds = bounds_of(&corners);
+    let range = (bounds.width() / f64::from(rect.width().max(1.0)))
+        .max(bounds.height() / f64::from(rect.height().max(1.0)));
+    let mut step = 10_f64.powf((range * 18.0).log10().ceil());
+    if step / range > 85.0 {
+        step /= 2.0;
+    }
+    let min = bounds.min();
+    let max = bounds.max();
+    let line = |a, b, color| {
+        if let Some(segment) = camera.segment(camera.project(a), camera.project(b)) {
+            painter.line_segment(segment, Stroke::new(1.0_f32, color));
+        }
+    };
+    for column in (min.x / step).ceil() as i64..=(max.x / step).floor() as i64 {
+        let x = column as f64 * step;
+        let color = if column == 0 {
+            Color32::from_rgb(59, 104, 100)
+        } else if column % 5 == 0 {
+            MAJOR
+        } else {
+            GRID
+        };
+        line(xy(x, min.y), xy(x, max.y), color);
+    }
+    for row in (min.y / step).ceil() as i64..=(max.y / step).floor() as i64 {
+        let y = row as f64 * step;
+        let color = if row == 0 {
+            Color32::from_rgb(106, 68, 77)
+        } else if row % 5 == 0 {
+            MAJOR
+        } else {
+            GRID
+        };
+        line(xy(min.x, y), xy(max.x, y), color);
+    }
+}
+
+fn paint_draft(painter: &Painter, view: &View, camera: &Camera, pointer: Option<XY>) {
+    let stroke = Stroke::new(1.7_f32, ACCENT);
+    if let Gesture::SheetRect { start, end } = view.gesture
+        && let Some((a, b)) = camera.screen(start).zip(camera.screen(end))
+    {
+        let draft = Rect::from_two_pos(a, b);
+        painter.rect_filled(
+            draft,
+            0.0,
+            Color32::from_rgba_unmultiplied(89, 187, 241, 26),
+        );
+        painter.rect_stroke(draft, 0.0, stroke, egui::StrokeKind::Inside);
+        painter.text(
+            draft.right_top() + vec2(8.0, -6.0),
+            Align2::LEFT_BOTTOM,
+            format!(
+                "{:.0} × {:.0} mm",
+                (end.x - start.x).abs(),
+                (end.y - start.y).abs()
+            ),
+            FontId::monospace(12.0),
+            ACCENT,
+        );
+    }
+    if !view.polygon.is_empty() {
+        let mut points: Vec<_> = view
+            .polygon
+            .iter()
+            .filter_map(|&point| camera.screen(point))
+            .collect();
+        if let Some(end) = pointer.and_then(|point| camera.screen(point))
+            && let Some(&first) = points.first()
+        {
+            points.push(if points.len() >= 3 && end.distance(first) < 9.0 {
+                first
+            } else {
+                end
+            });
+        }
+        painter.add(Shape::line(points, stroke));
+        for (index, point) in view
+            .polygon
+            .iter()
+            .filter_map(|&point| camera.screen(point))
+            .enumerate()
+        {
+            painter.circle_filled(point, if index == 0 { 4.5 } else { 3.0 }, ACCENT);
+        }
+    }
+}
+
+fn paint_axes(painter: &Painter, view: &View, rect: Rect) {
+    let origin = rect.right_top() + vec2(-59.0, 62.0);
+    painter.circle_filled(
+        origin,
+        41.0,
+        Color32::from_rgba_unmultiplied(25, 34, 46, 218),
+    );
+    painter.circle_stroke(origin, 41.0, Stroke::new(1.0_f32, MAJOR));
+    for (axis, z, label, color) in [
+        (xy(1.0, 0.0), 0.0, "X", Color32::from_rgb(244, 139, 143)),
+        (xy(0.0, 1.0), 0.0, "Y", Color32::from_rgb(115, 214, 166)),
+        (ORIGIN, 1.0, "Z", Color32::from_rgb(120, 171, 248)),
+    ] {
+        let projected = view.project_delta(axis, z);
+        let delta = 27.0 * vec2(projected.x as f32, -projected.y as f32);
+        if label == "Z" && delta.length() < 1.0 {
+            painter.circle_filled(origin, 3.0, color);
+        } else {
+            painter.line_segment([origin, origin + delta], Stroke::new(1.8_f32, color));
+            painter.text(
+                origin + delta + 6.0 * delta.normalized(),
+                Align2::CENTER_CENTER,
+                label,
+                FontId::monospace(11.0),
+                color,
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::geometry::Profile;
+
+    fn viewport_frame(
+        ctx: &egui::Context,
+        study: &mut Study,
+        canvas: Rect,
+        events: Vec<egui::Event>,
+    ) {
+        let input = egui::RawInput {
+            screen_rect: Some(canvas),
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE)
+                .show(ctx, |ui| {
+                    show(ui, study);
+                });
+        });
+    }
+
+    #[test]
+    fn orbit_shrinks_distant_profiles_and_keeps_planar_picking_aligned() {
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+        let mut view = View {
+            pitch: 0.8,
+            ..Default::default()
+        };
+        let camera = view.camera(rect);
+        let width_at = |y| {
+            camera
+                .screen(xy(-20.0, y))
+                .unwrap()
+                .distance(camera.screen(xy(20.0, y)).unwrap())
+        };
+        assert!(width_at(120.0) < width_at(-120.0));
+
+        let point = xy(50.0, 100.0);
+        let picked = camera.world(camera.screen(point).unwrap()).unwrap();
+        assert!((picked.x - point.x).abs() < 1e-4);
+        assert!((picked.y - point.y).abs() < 1e-4);
+
+        view.pitch = FRAC_PI_2 - 0.14;
+        view.yaw = 38.0;
+        let sheet = geo::Rect::new(ORIGIN, xy(300.0, 200.0));
+        view.fit_bounds(sheet, rect);
+        let camera = view.camera(rect);
+        for corner in corners(sheet) {
+            assert!(rect.contains(camera.screen(corner).unwrap()));
+        }
+    }
+
+    #[test]
+    fn orbit_keeps_visible_edges_when_geometry_crosses_the_near_plane() {
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+        let view = View {
+            scale: 30.0,
+            pitch: 0.8,
+            ..Default::default()
+        };
+        let camera = view.camera(rect);
+        let front = camera.project(xy(0.0, 120.0));
+        let behind = camera.project(xy(20.0, -120.0));
+        assert!(front.visible());
+        assert!(!behind.visible());
+        let points = camera.segment(behind, front).unwrap();
+        assert!(points[0].x.is_finite() && points[0].y.is_finite());
+        assert_eq!(points[1], front.screen(camera.center));
+        assert!(camera.segment(behind, behind).is_none());
+    }
+
+    #[test]
+    fn dragging_up_orbits_instead_of_moving_or_selecting_profiles() {
+        let ctx = egui::Context::default();
+        let mut study = Study::new(1, "Study".into());
+        study.append(vec![Profile::new(
+            "Square",
+            rectangle(xy(130.0, 80.0), xy(170.0, 120.0)),
+        )]);
+        study.selected.clear();
+        let canvas = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+        let start = canvas.center();
+        let end = start - vec2(0.0, 80.0);
+
+        for (button, modifiers) in [
+            (PointerButton::Primary, egui::Modifiers::CTRL),
+            (PointerButton::Secondary, egui::Modifiers::NONE),
+        ] {
+            study.view.set_orbit(false);
+            viewport_frame(
+                &ctx,
+                &mut study,
+                canvas,
+                vec![egui::Event::PointerMoved(start)],
+            );
+            viewport_frame(
+                &ctx,
+                &mut study,
+                canvas,
+                vec![egui::Event::PointerButton {
+                    pos: start,
+                    button,
+                    pressed: true,
+                    modifiers,
+                }],
+            );
+            // Releasing Ctrl during a drag must leave the gesture assigned to orbit.
+            viewport_frame(
+                &ctx,
+                &mut study,
+                canvas,
+                vec![egui::Event::PointerMoved(end)],
+            );
+            viewport_frame(
+                &ctx,
+                &mut study,
+                canvas,
+                vec![egui::Event::PointerButton {
+                    pos: end,
+                    button,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+            assert!(study.view.orbit);
+            assert!(study.view.project_delta(ORIGIN, 1.0).y > 0.0);
+            assert_eq!(study.parts[0].position, xy(150.0, 100.0));
+            assert!(study.selected.is_empty());
+        }
+    }
+
+    #[test]
+    fn dragging_a_profile_and_drawing_a_sheet_use_world_coordinates() {
+        let ctx = egui::Context::default();
+        let mut study = Study::new(1, "Study".into());
+        study.append(vec![Profile::new(
+            "Square",
+            rectangle(xy(130.0, 80.0), xy(170.0, 120.0)),
+        )]);
+        let canvas = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+
+        let frame = |study: &mut Study, events| viewport_frame(&ctx, study, canvas, events);
+        let press = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+
+        frame(&mut study, vec![]);
+        let start = study.view.camera(canvas).screen(xy(150.0, 100.0)).unwrap();
+        let end = study.view.camera(canvas).screen(xy(180.0, 110.0)).unwrap();
+        frame(
+            &mut study,
+            vec![egui::Event::PointerMoved(start), press(start, true)],
+        );
+        frame(&mut study, vec![egui::Event::PointerMoved(end)]);
+        frame(&mut study, vec![press(end, false)]);
+        let center = study.parts[0].position;
+        assert!((center.x - 180.0).abs() < 0.001 && (center.y - 110.0).abs() < 0.001);
+
+        study.view.set_tool(Tool::Rectangle);
+        let start = study.view.camera(canvas).screen(xy(20.0, 20.0)).unwrap();
+        let end = study.view.camera(canvas).screen(xy(260.0, 140.0)).unwrap();
+        frame(
+            &mut study,
+            vec![egui::Event::PointerMoved(start), press(start, true)],
+        );
+        frame(&mut study, vec![egui::Event::PointerMoved(end)]);
+        frame(&mut study, vec![press(end, false)]);
+        assert_eq!(study.sheet.bounds.min(), xy(20.0, 20.0));
+        assert_eq!(study.sheet.bounds.max(), xy(260.0, 140.0));
+    }
+}
