@@ -463,39 +463,23 @@ impl App {
         }
         let previous = self.nest_settings;
         let study = &mut self.studies[self.active];
-        let available = canvas.shrink(10.0);
-        let width = 306.0;
-        let position = available.right_top() + vec2(-width - 10.0, 4.0);
-        let (close, run) = egui::Area::new(Id::new("nesting-task"))
-            .kind(egui::UiKind::Window)
-            .movable(true)
-            .constrain_to(available)
-            .default_pos(position)
-            .default_size(vec2(width + 2.0, 284.0))
-            .show(ctx, |ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                Frame::new()
-                    .fill(PANEL)
-                    .corner_radius(10)
-                    .stroke(Stroke::new(1.0_f32, BORDER))
-                    .shadow(egui::epaint::Shadow {
-                        offset: [0, 6],
-                        blur: 20,
-                        spread: 0,
-                        color: Color32::from_black_alpha(100),
-                    })
-                    .show(ui, |ui| {
-                        ui.set_width(width);
-                        nesting_task_contents(
-                            ui,
-                            study,
-                            &mut self.nest_settings,
-                            self.settings_error.as_deref(),
-                        )
-                    })
-                    .inner
-            })
-            .inner;
+        let (header_close, (footer_close, run)) = task_panel(
+            ctx,
+            canvas,
+            "nesting-task",
+            "Auto nest",
+            Icon::Nest,
+            284.0,
+            |ui, _| {
+                nesting_task_contents(
+                    ui,
+                    study,
+                    &mut self.nest_settings,
+                    self.settings_error.as_deref(),
+                )
+            },
+        );
+        let close = header_close || footer_close;
         self.nest_panel_open &= !close;
         if self.nest_settings != previous
             && let Some(path) = &self.settings_path
@@ -609,14 +593,48 @@ impl eframe::App for App {
     }
 }
 
-fn nesting_task_contents(
-    ui: &mut Ui,
-    study: &Study,
-    settings: &mut NestSettings,
-    settings_error: Option<&str>,
-) -> (bool, bool) {
+pub(crate) fn task_panel<R>(
+    ctx: &egui::Context,
+    canvas: Rect,
+    id: &'static str,
+    title: &str,
+    icon: Icon,
+    default_height: f32,
+    contents: impl FnOnce(&mut Ui, f32) -> R,
+) -> (bool, R) {
+    let available = canvas.shrink(10.0);
+    let width = 306.0;
+    let position = available.right_top() + vec2(-width - 10.0, 4.0);
+    egui::Area::new(Id::new(id))
+        .kind(egui::UiKind::Window)
+        .movable(true)
+        .constrain_to(available)
+        .default_pos(position)
+        .default_size(vec2(width + 2.0, default_height))
+        .show(ctx, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            Frame::new()
+                .fill(PANEL)
+                .corner_radius(10)
+                .stroke(Stroke::new(1.0_f32, BORDER))
+                .shadow(egui::epaint::Shadow {
+                    offset: [0, 6],
+                    blur: 20,
+                    spread: 0,
+                    color: Color32::from_black_alpha(100),
+                })
+                .show(ui, |ui| {
+                    ui.set_width(width);
+                    let close = task_header(ui, title, icon);
+                    (close, contents(ui, (available.height() - 98.0).max(64.0)))
+                })
+                .inner
+        })
+        .inner
+}
+
+fn task_header(ui: &mut Ui, title: &str, panel_icon: Icon) -> bool {
     let mut close = false;
-    let mut run = false;
     let header = Frame::new()
         .fill(CHROME)
         .corner_radius(CornerRadius {
@@ -630,10 +648,9 @@ fn nesting_task_contents(
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 let (icon, _) = ui.allocate_exact_size(vec2(20.0, 22.0), Sense::hover());
-                Icon::Nest.paint(ui.painter(), icon.center(), ACCENT);
+                panel_icon.paint(ui.painter(), icon.center(), ACCENT);
                 ui.add(
-                    egui::Label::new(RichText::new("Auto nest").size(15.0).strong())
-                        .selectable(false),
+                    egui::Label::new(RichText::new(title).size(15.0).strong()).selectable(false),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     close = ui
@@ -650,62 +667,111 @@ fn nesting_task_contents(
         .on_hover_cursor(egui::CursorIcon::Grab);
 
     task_divider(ui);
+    close
+}
+
+pub(crate) fn task_body(ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {
     Frame::new()
         .inner_margin(Margin::symmetric(14, 14))
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 9.0;
-            ui.add(egui::Label::new(RichText::new(&study.name).size(12.0).color(MUTED)).truncate())
-                .on_hover_text(&study.name);
-            ui.scope(|ui| {
-                let visuals = ui.visuals_mut();
-                visuals.widgets.inactive.bg_stroke =
-                    Stroke::new(1.0_f32, Color32::from_rgb(74, 91, 112));
-                visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, ACCENT);
-                visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, ACCENT);
-                visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT);
-                ui.spacing_mut().interact_size.y = 30.0;
-                task_field(ui, "Algorithm", |ui, width| {
-                    egui::ComboBox::from_id_salt("nesting-algorithm")
-                        .width(width)
-                        .selected_text(settings.algorithm.label())
-                        .show_ui(ui, |ui| {
-                            for algorithm in [Algorithm::BottomLeft, Algorithm::EdgeGuided] {
-                                ui.selectable_value(
-                                    &mut settings.algorithm,
-                                    algorithm,
-                                    algorithm.label(),
-                                )
-                                .on_hover_text(algorithm.description());
-                            }
-                        })
-                        .response
-                })
-                .on_hover_text(settings.algorithm.description());
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Spacing").size(12.0).strong().color(MUTED));
-                    task_divider(ui);
+            contents(ui);
+        });
+}
+
+pub(crate) fn task_study_name(ui: &mut Ui, name: &str) {
+    ui.add(egui::Label::new(RichText::new(name).size(12.0).color(MUTED)).truncate())
+        .on_hover_text(name);
+}
+
+pub(crate) fn task_inputs(ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {
+    ui.scope(|ui| {
+        let visuals = ui.visuals_mut();
+        visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(74, 91, 112));
+        visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, ACCENT);
+        visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, ACCENT);
+        visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT);
+        ui.spacing_mut().interact_size.y = 30.0;
+        contents(ui);
+    });
+}
+
+pub(crate) fn task_section(ui: &mut Ui, label: &str) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(label).size(12.0).strong().color(MUTED));
+        task_divider(ui);
+    });
+}
+
+fn nesting_task_contents(
+    ui: &mut Ui,
+    study: &Study,
+    settings: &mut NestSettings,
+    settings_error: Option<&str>,
+) -> (bool, bool) {
+    task_body(ui, |ui| {
+        task_study_name(ui, &study.name);
+        task_inputs(ui, |ui| {
+            task_field(ui, "Algorithm", |ui, width| {
+                egui::ComboBox::from_id_salt("nesting-algorithm")
+                    .width(width)
+                    .selected_text(settings.algorithm.label())
+                    .show_ui(ui, |ui| {
+                        for algorithm in [Algorithm::BottomLeft, Algorithm::EdgeGuided] {
+                            ui.selectable_value(
+                                &mut settings.algorithm,
+                                algorithm,
+                                algorithm.label(),
+                            )
+                            .on_hover_text(algorithm.description());
+                        }
+                    })
+                    .response
+            })
+            .on_hover_text(settings.algorithm.description());
+            task_section(ui, "Spacing");
+            for (label, distance) in [
+                ("Part gap", &mut settings.gap),
+                ("Edge margin", &mut settings.margin),
+            ] {
+                task_field(ui, label, |ui, width| {
+                    ui.add_sized(
+                        [width, 30.0],
+                        DragValue::new(distance)
+                            .range(0.0..=MAX_SPACING)
+                            .fixed_decimals(2)
+                            .speed(0.25)
+                            .suffix(" mm"),
+                    )
                 });
-                for (label, distance) in [
-                    ("Part gap", &mut settings.gap),
-                    ("Edge margin", &mut settings.margin),
-                ] {
-                    task_field(ui, label, |ui, width| {
-                        ui.add_sized(
-                            [width, 30.0],
-                            DragValue::new(distance)
-                                .range(0.0..=MAX_SPACING)
-                                .fixed_decimals(2)
-                                .speed(0.25)
-                                .suffix(" mm"),
-                        )
-                    });
-                }
-            });
-            if let Some(message) = settings_error {
-                ui.label(RichText::new(message).size(12.0).color(Color32::LIGHT_RED));
             }
         });
+        if let Some(message) = settings_error {
+            ui.label(RichText::new(message).size(12.0).color(Color32::LIGHT_RED));
+        }
+    });
 
+    task_footer(
+        ui,
+        "Run nesting",
+        !study.parts.is_empty() && study.nesting.is_none(),
+        study
+            .parts
+            .is_empty()
+            .then_some("Import profiles before running nesting"),
+        study.nesting.is_some().then_some("Nesting profiles…"),
+    )
+}
+
+pub(crate) fn task_footer(
+    ui: &mut Ui,
+    label: &str,
+    enabled: bool,
+    disabled_help: Option<&str>,
+    busy: Option<&str>,
+) -> (bool, bool) {
+    let mut run = false;
+    let mut close = false;
     task_divider(ui);
     let footer = Frame::new()
         .fill(Color32::from_rgb(40, 52, 69))
@@ -718,29 +784,28 @@ fn nesting_task_contents(
         .inner_margin(Margin::symmetric(13, 10));
     footer.show(ui, |ui| {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let busy = study.nesting.is_some();
             ui.spacing_mut().button_padding = vec2(12.0, 5.0);
             let action = ui.add_enabled(
-                !busy && !study.parts.is_empty(),
-                Button::new(RichText::new("Run nesting").strong())
+                enabled,
+                Button::new(RichText::new(label).strong())
                     .fill(Color32::from_rgb(39, 84, 121))
                     .stroke(Stroke::new(1.0_f32, Color32::from_rgb(76, 136, 179)))
                     .min_size(vec2(105.0, 30.0)),
             );
             run = action.clicked();
-            if study.parts.is_empty() {
-                action.on_disabled_hover_text("Import profiles before running nesting");
+            if let Some(message) = disabled_help {
+                action.on_disabled_hover_text(message);
             }
             close |= ui.add_sized([64.0, 30.0], Button::new("Close")).clicked();
-            if busy {
-                ui.spinner().on_hover_text("Nesting profiles…");
+            if let Some(message) = busy {
+                ui.spinner().on_hover_text(message);
             }
         });
     });
     (close, run)
 }
 
-fn task_field(
+pub(crate) fn task_field(
     ui: &mut Ui,
     label: &str,
     field: impl FnOnce(&mut Ui, f32) -> egui::Response,
@@ -748,11 +813,12 @@ fn task_field(
     ui.horizontal(|ui| {
         let label = ui
             .allocate_ui_with_layout(
-                vec2(94.0, 30.0),
+                vec2(110.0, 30.0),
                 Layout::left_to_right(Align::Center),
                 |ui| {
-                    ui.set_min_width(94.0);
-                    ui.label(label)
+                    ui.set_min_width(110.0);
+                    ui.add(egui::Label::new(label).truncate())
+                        .on_hover_text(label)
                 },
             )
             .inner;
@@ -996,7 +1062,7 @@ fn logo(ui: &Ui, center: Pos2) {
 }
 
 #[derive(Clone, Copy)]
-enum Icon {
+pub(crate) enum Icon {
     Import,
     Select,
     Rectangle,
@@ -1327,11 +1393,11 @@ mod tests {
                 |ctx| app.show(ctx),
             )
         };
-        let click_label = |app: &mut App, label: &str| {
-            let output = frame(app, vec![]);
-            let pos = output
+        let visible_label = |output: &egui::FullOutput, label: &str| {
+            output
                 .shapes
                 .iter()
+                .rev()
                 .find_map(|clipped| match &clipped.shape {
                     Shape::Text(text) if text.galley.text() == label => {
                         let pos = text.pos + text.galley.size() / 2.0;
@@ -1339,25 +1405,52 @@ mod tests {
                     }
                     _ => None,
                 })
+        };
+        let press = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let click_label = |app: &mut App, label: &str| {
+            let pos = visible_label(&frame(app, vec![]), label)
                 .unwrap_or_else(|| panic!("Missing UI label {label:?}"));
             frame(app, vec![egui::Event::PointerMoved(pos)]);
             for pressed in [true, false] {
-                frame(
-                    app,
-                    vec![egui::Event::PointerButton {
-                        pos,
-                        button: egui::PointerButton::Primary,
-                        pressed,
-                        modifiers: egui::Modifiers::NONE,
-                    }],
-                );
+                frame(app, vec![press(pos, pressed)]);
             }
         };
 
         frame(&mut app, vec![]);
         click_label(&mut app, "Toolpath");
         assert!(app.toolpath_panel.open);
-        frame(&mut app, vec![]);
+        let opened = frame(&mut app, vec![]);
+        let title = visible_label(&opened, "Toolpath Planner").unwrap();
+        let left = title - vec2(140.0, 0.0);
+        frame(&mut app, vec![egui::Event::PointerMoved(title)]);
+        frame(&mut app, vec![press(title, true)]);
+        frame(&mut app, vec![egui::Event::PointerMoved(left)]);
+        frame(&mut app, vec![press(left, false)]);
+        let moved = frame(&mut app, vec![]);
+        assert!(visible_label(&moved, "Toolpath Planner").unwrap().x < title.x - 100.0);
+        assert!(visible_label(&moved, "High retract").is_none());
+        let field = visible_label(&moved, "Kerf width").unwrap();
+        let footer = visible_label(&moved, "Calculate toolpath").unwrap();
+        frame(&mut app, vec![egui::Event::PointerMoved(field)]);
+        frame(
+            &mut app,
+            vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, -850.0),
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        let mut scrolled = frame(&mut app, vec![]);
+        for _ in 0..15 {
+            scrolled = frame(&mut app, vec![]);
+        }
+        assert!(visible_label(&scrolled, "High retract").is_some());
+        assert_eq!(visible_label(&scrolled, "Calculate toolpath"), Some(footer));
         click_label(&mut app, "Calculate toolpath");
         let paints = |output: &egui::FullOutput, color| {
             output.shapes.iter().any(|clipped| match &clipped.shape {
@@ -1384,5 +1477,10 @@ mod tests {
         assert!(paints(&frame(&mut app, vec![]), viewport::HIGH_RETRACT));
         app.studies[0].rotate_selected(90.0);
         assert!(!paints(&frame(&mut app, vec![]), viewport::CUT));
+        click_label(&mut app, "Close");
+        assert!(!app.toolpath_panel.open);
+        click_label(&mut app, "Toolpath");
+        click_label(&mut app, "×");
+        assert!(!app.toolpath_panel.open);
     }
 }

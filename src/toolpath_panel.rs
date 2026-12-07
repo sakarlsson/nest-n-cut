@@ -1,8 +1,12 @@
 use std::{ops::RangeInclusive, path::PathBuf};
 
-use eframe::egui::{self, Color32, DragValue, Rect, RichText, Ui, vec2};
+use eframe::egui::{self, Color32, DragValue, Rect, RichText, ScrollArea, Ui};
 
 use crate::{
+    app::{
+        Icon, task_body, task_field, task_footer, task_inputs, task_panel, task_section,
+        task_study_name,
+    },
     settings,
     study::Study,
     toolpath::{ContourKind, DEFAULT_PRESET, PlasmaSettings, Preset},
@@ -43,30 +47,67 @@ impl ToolpathPanel {
         if !self.open {
             return;
         }
-        let mut open = self.open;
-        let available = canvas.shrink(10.0);
-        egui::Window::new("Toolpath Planner")
-            .id(egui::Id::new("toolpath-planner"))
-            .open(&mut open)
-            .constrain_to(available)
-            .default_pos(available.right_top() - vec2(306.0, -4.0))
-            .default_width(282.0)
-            .max_height((available.height() - 34.0).max(120.0))
-            .resizable(false)
-            .vscroll(true)
-            .show(ctx, |ui| self.contents(ui, study));
-        self.open = open;
+        let (header_close, (footer_close, calculate)) = task_panel(
+            ctx,
+            canvas,
+            "toolpath-task",
+            "Toolpath Planner",
+            Icon::Toolpath,
+            628.0,
+            |ui, body_height| {
+                ScrollArea::vertical()
+                    .max_height(body_height)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| task_body(ui, |ui| self.contents(ui, study)));
+
+                let validation = study.plasma.validate();
+                let busy = study.planning_toolpath();
+                let disabled_help = if study.parts.is_empty() {
+                    Some("Import profiles before calculating a toolpath")
+                } else {
+                    validation.as_ref().err().map(String::as_str)
+                };
+                task_footer(
+                    ui,
+                    "Calculate toolpath",
+                    !busy
+                        && study.nesting.is_none()
+                        && !study.parts.is_empty()
+                        && validation.is_ok(),
+                    disabled_help,
+                    busy.then_some("Calculating toolpath…"),
+                )
+            },
+        );
+        self.open &= !(header_close || footer_close);
+        if calculate {
+            study.start_toolpath(ctx);
+        }
     }
 
     fn contents(&mut self, ui: &mut Ui, study: &mut Study) {
-        ui.set_min_width(282.0);
-        ui.spacing_mut().item_spacing.y = 5.0;
         let original = study.plasma;
+        task_study_name(ui, &study.name);
+        task_inputs(ui, |ui| self.preset_controls(ui, study));
+        if study.plasma != original {
+            study.invalidate_toolpath();
+        }
+        self.feedback(ui, study);
+        let edited = task_settings(ui, &mut study.plasma);
+        if edited {
+            study.plasma_preset = None;
+            study.invalidate_toolpath();
+        }
+        if let Err(error) = study.plasma.validate() {
+            ui.label(RichText::new(error).size(12.0).color(Color32::LIGHT_RED));
+        }
+    }
+
+    fn preset_controls(&mut self, ui: &mut Ui, study: &mut Study) {
         let mut chosen = None;
-        ui.horizontal(|ui| {
-            let label = ui.label("Preset");
+        task_field(ui, "Preset", |ui, width| {
             egui::ComboBox::from_id_salt("plasma-preset")
-                .width(ui.available_width())
+                .width(width)
                 .selected_text(study.plasma_preset.as_deref().unwrap_or("Custom"))
                 .show_ui(ui, |ui| {
                     if ui
@@ -91,149 +132,28 @@ impl ToolpathPanel {
                     }
                 })
                 .response
-                .labelled_by(label.id);
         });
         if let Some((name, settings)) = chosen {
             study.plasma_preset = Some(name);
             study.plasma = settings;
         }
 
-        let settings = &mut study.plasma;
-        let mut edited = false;
-        egui::Grid::new("plasma-settings")
-            .num_columns(2)
-            .spacing(vec2(12.0, 3.0))
-            .show(ui, |ui| {
-                edited |= field(
-                    ui,
-                    "Kerf width",
-                    &mut settings.kerf_width,
-                    0.0..=50.0,
-                    " mm",
-                    2,
-                );
-                edited |= field(
-                    ui,
-                    "Cut speed",
-                    &mut settings.cut_speed,
-                    1.0..=100_000.0,
-                    " mm/min",
-                    0,
-                );
-                edited |= field(
-                    ui,
-                    "Lead-in speed",
-                    &mut settings.lead_in_speed,
-                    1.0..=100_000.0,
-                    " mm/min",
-                    0,
-                );
-                edited |= field(
-                    ui,
-                    "Lead-in radius",
-                    &mut settings.lead_in_radius,
-                    0.01..=1000.0,
-                    " mm",
-                    2,
-                );
-                edited |= field(
-                    ui,
-                    "Lead-in angle",
-                    &mut settings.lead_in_angle,
-                    1.0..=359.0,
-                    "°",
-                    1,
-                );
-                edited |= field(
-                    ui,
-                    "Pierce delay",
-                    &mut settings.pierce_delay,
-                    0.0..=60.0,
-                    " s",
-                    2,
-                );
-                edited |= field(
-                    ui,
-                    "Pierce height",
-                    &mut settings.pierce_height,
-                    0.0..=100.0,
-                    " mm",
-                    2,
-                );
-                edited |= field(
-                    ui,
-                    "Touch calibration",
-                    &mut settings.touch_calibration,
-                    -100.0..=100.0,
-                    " mm",
-                    2,
-                );
-                edited |= field(
-                    ui,
-                    "Cutting height",
-                    &mut settings.cutting_height,
-                    0.0..=100.0,
-                    " mm",
-                    2,
-                );
-                edited |= field(
-                    ui,
-                    "XY clearance",
-                    &mut settings.xy_clearance,
-                    0.0..=100.0,
-                    " mm",
-                    2,
-                );
-                let mut high_retract = settings.resolved_high_retract();
-                if field(
-                    ui,
-                    "High retract",
-                    &mut high_retract,
-                    0.0..=1000.0,
-                    " mm",
-                    2,
-                ) {
-                    settings.high_retract_height = Some(high_retract);
-                    edited = true;
-                }
-            });
-        if edited {
-            study.plasma_preset = None;
-        }
-        if study.plasma != original {
-            study.invalidate_toolpath();
-        }
-
         let validation = study.plasma.validate();
-        let busy = study.planning_toolpath();
-        ui.separator();
-        ui.horizontal(|ui| {
-            let calculate = ui.add_enabled(
-                !busy && study.nesting.is_none() && !study.parts.is_empty() && validation.is_ok(),
-                egui::Button::new(RichText::new("Calculate toolpath").strong()),
-            );
-            if study.parts.is_empty() {
-                calculate
-                    .clone()
-                    .on_disabled_hover_text("Import profiles first");
-            }
-            if calculate.clicked() {
-                study.start_toolpath(ui.ctx());
-            }
-            if busy {
-                ui.spinner();
-            }
-            if self.save_name.is_none()
-                && ui
-                    .add_enabled(
-                        self.preset_path.is_some() && validation.is_ok(),
-                        egui::Button::new("Save as preset"),
-                    )
-                    .clicked()
-            {
-                self.save_name = Some(String::new());
-            }
-        });
+        if self.save_name.is_none() {
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add_enabled(
+                            self.preset_path.is_some() && validation.is_ok(),
+                            egui::Button::new("Save as preset"),
+                        )
+                        .clicked()
+                    {
+                        self.save_name = Some(String::new());
+                    }
+                });
+            });
+        }
         if let Some(name) = &mut self.save_name {
             let mut save = false;
             let mut cancel = false;
@@ -241,7 +161,7 @@ impl ToolpathPanel {
                 ui.add(
                     egui::TextEdit::singleline(name)
                         .hint_text("Preset name")
-                        .desired_width(140.0),
+                        .desired_width((ui.available_width() - 112.0).max(80.0)),
                 );
                 save = ui
                     .add_enabled(
@@ -266,9 +186,9 @@ impl ToolpathPanel {
                 self.catalog_error = None;
             }
         }
-        if let Err(error) = &validation {
-            ui.colored_label(Color32::LIGHT_RED, error);
-        }
+    }
+
+    fn feedback(&self, ui: &mut Ui, study: &Study) {
         if let Some(error) = &study.toolpath_error {
             ui.colored_label(Color32::LIGHT_RED, error);
         }
@@ -333,6 +253,112 @@ impl ToolpathPanel {
     }
 }
 
+fn task_settings(ui: &mut Ui, settings: &mut PlasmaSettings) -> bool {
+    let mut edited = false;
+    task_inputs(ui, |ui| {
+        task_section(ui, "Cut");
+        edited |= field(
+            ui,
+            "Kerf width",
+            &mut settings.kerf_width,
+            0.0..=50.0,
+            " mm",
+            2,
+        );
+        edited |= field(
+            ui,
+            "Cut speed",
+            &mut settings.cut_speed,
+            1.0..=100_000.0,
+            " mm/min",
+            0,
+        );
+        edited |= field(
+            ui,
+            "Cutting height",
+            &mut settings.cutting_height,
+            0.0..=100.0,
+            " mm",
+            2,
+        );
+
+        task_section(ui, "Lead-in");
+        edited |= field(
+            ui,
+            "Lead-in speed",
+            &mut settings.lead_in_speed,
+            1.0..=100_000.0,
+            " mm/min",
+            0,
+        );
+        edited |= field(
+            ui,
+            "Lead-in radius",
+            &mut settings.lead_in_radius,
+            0.01..=1000.0,
+            " mm",
+            2,
+        );
+        edited |= field(
+            ui,
+            "Lead-in angle",
+            &mut settings.lead_in_angle,
+            1.0..=359.0,
+            "°",
+            1,
+        );
+
+        task_section(ui, "Piercing");
+        edited |= field(
+            ui,
+            "Pierce delay",
+            &mut settings.pierce_delay,
+            0.0..=60.0,
+            " s",
+            2,
+        );
+        edited |= field(
+            ui,
+            "Pierce height",
+            &mut settings.pierce_height,
+            0.0..=100.0,
+            " mm",
+            2,
+        );
+        edited |= field(
+            ui,
+            "Touch calibration",
+            &mut settings.touch_calibration,
+            -100.0..=100.0,
+            " mm",
+            2,
+        );
+
+        task_section(ui, "Travel");
+        edited |= field(
+            ui,
+            "XY clearance",
+            &mut settings.xy_clearance,
+            0.0..=100.0,
+            " mm",
+            2,
+        );
+        let mut high_retract = settings.resolved_high_retract();
+        if field(
+            ui,
+            "High retract",
+            &mut high_retract,
+            0.0..=1000.0,
+            " mm",
+            2,
+        ) {
+            settings.high_retract_height = Some(high_retract);
+            edited = true;
+        }
+    });
+    edited
+}
+
 fn field(
     ui: &mut Ui,
     label: &str,
@@ -341,18 +367,15 @@ fn field(
     unit: &str,
     decimals: usize,
 ) -> bool {
-    let response = ui.label(label);
-    let changed = ui
-        .add_sized(
-            [116.0, 20.0],
+    task_field(ui, label, |ui, width| {
+        ui.add_sized(
+            [width, 30.0],
             DragValue::new(value)
                 .range(range)
                 .fixed_decimals(decimals)
                 .speed(10_f64.powi(-(decimals as i32)))
                 .suffix(unit),
         )
-        .labelled_by(response.id)
-        .changed();
-    ui.end_row();
-    changed
+    })
+    .changed()
 }
