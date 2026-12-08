@@ -4,9 +4,10 @@ use eframe::egui::{self, Color32, DragValue, Rect, RichText, ScrollArea, Ui};
 
 use crate::{
     app::{Icon, task_body, task_field, task_footer, task_inputs, task_panel, task_study_name},
+    cut_data::Material,
     settings,
-    study::Study,
-    toolpath::{ContourKind, DEFAULT_PRESET, PlasmaSettings, Preset},
+    study::{PlasmaPreset, Study},
+    toolpath::{ContourKind, PlasmaSettings, Preset},
     viewport::{CUT, HIGH_RETRACT, LEAD_IN, MUTED, SPACING_WARNING, TRAVEL},
 };
 
@@ -74,6 +75,8 @@ impl ToolpathPanel {
                 let busy = study.planning_toolpath();
                 let disabled_help = if study.parts.is_empty() {
                     Some("Import profiles before calculating a toolpath")
+                } else if study.selecting_plasma_thickness() {
+                    Some("Select a thickness for the chosen material")
                 } else {
                     validation
                         .as_ref()
@@ -102,7 +105,10 @@ impl ToolpathPanel {
     fn contents(&mut self, ui: &mut Ui, study: &mut Study) {
         let original = study.plasma;
         task_study_name(ui, &study.name);
-        task_inputs(ui, |ui| self.preset_controls(ui, study));
+        task_inputs(ui, |ui| {
+            self.chart_controls(ui, study);
+            self.preset_controls(ui, study);
+        });
         if study.plasma != original {
             study.invalidate_toolpath();
         }
@@ -127,7 +133,7 @@ impl ToolpathPanel {
         });
         let edited = task_settings(ui, self.tab, &mut study.plasma);
         if edited {
-            study.plasma_preset = None;
+            study.plasma_preset = PlasmaPreset::Custom;
             study.invalidate_toolpath();
         }
         if let Err(error) = study.plasma.validate() {
@@ -137,48 +143,114 @@ impl ToolpathPanel {
         self.feedback(ui, study);
     }
 
-    fn preset_controls(&mut self, ui: &mut Ui, study: &mut Study) {
-        let mut chosen = None;
-        task_field(ui, "Preset", Some(&help::preset), |ui, width| {
-            egui::ComboBox::from_id_salt("plasma-preset")
+    fn chart_controls(&self, ui: &mut Ui, study: &mut Study) {
+        let (material, selected) = match study.plasma_preset {
+            PlasmaPreset::Chart(preset) => (Some(preset.material), Some(preset)),
+            PlasmaPreset::SelectingThickness(material) => (Some(material), None),
+            _ => (None, None),
+        };
+        let mut chosen_material = material;
+        let mut chosen = selected;
+        task_field(ui, "Material", Some(&help::cut_chart), |ui, width| {
+            egui::ComboBox::from_id_salt("plasma-material")
                 .width(width)
-                .selected_text(study.plasma_preset.as_deref().unwrap_or("Custom"))
+                .selected_text(material.map_or("Select material", Material::label))
                 .show_ui(ui, |ui| {
-                    if ui
-                        .selectable_label(
-                            study.plasma_preset.as_deref() == Some(DEFAULT_PRESET),
-                            DEFAULT_PRESET,
-                        )
-                        .clicked()
-                    {
-                        chosen = Some((DEFAULT_PRESET.to_owned(), PlasmaSettings::default()));
-                    }
-                    for preset in &self.presets {
-                        if ui
-                            .selectable_label(
-                                study.plasma_preset.as_deref() == Some(&preset.name),
-                                &preset.name,
-                            )
-                            .clicked()
-                        {
-                            chosen = Some((preset.name.clone(), preset.settings));
+                    for option in Material::ALL {
+                        let current = material == Some(option);
+                        if ui.selectable_label(current, option.label()).clicked() && !current {
+                            chosen_material = Some(option);
+                            chosen = selected.and_then(|preset| option.preset(preset.thickness_mm));
                         }
                     }
                 })
                 .response
         });
-        if let Some((name, settings)) = chosen {
-            study.plasma_preset = Some(name);
-            study.plasma = settings;
+        task_field(ui, "Thickness", None, |ui, width| {
+            ui.add_enabled_ui(chosen_material.is_some(), |ui| {
+                egui::ComboBox::from_id_salt("plasma-thickness")
+                    .width(width)
+                    .selected_text(chosen.map_or_else(
+                        || "Select thickness".into(),
+                        |preset| format!("{} mm", preset.thickness_mm),
+                    ))
+                    .show_ui(ui, |ui| {
+                        if let Some(material) = chosen_material {
+                            for preset in material.presets() {
+                                if ui
+                                    .selectable_label(
+                                        chosen.is_some_and(|current| std::ptr::eq(preset, current)),
+                                        format!("{} mm", preset.thickness_mm),
+                                    )
+                                    .clicked()
+                                {
+                                    chosen = Some(preset);
+                                }
+                            }
+                        }
+                    })
+                    .response
+            })
+            .inner
+        });
+        if let Some(preset) = chosen {
+            if selected.is_none_or(|current| !std::ptr::eq(current, preset)) {
+                study.plasma = preset.settings(study.plasma);
+                study.plasma_preset = PlasmaPreset::Chart(preset);
+            }
+            ui.label(
+                RichText::new(format!(
+                    "{} A · Air · {}",
+                    preset.current_a, preset.consumables
+                ))
+                .size(12.0)
+                .color(MUTED),
+            );
+        } else if let Some(material) = chosen_material
+            && !matches!(study.plasma_preset, PlasmaPreset::SelectingThickness(current) if current == material)
+        {
+            study.plasma_preset = PlasmaPreset::SelectingThickness(material);
+            study.invalidate_toolpath();
         }
+    }
 
+    fn preset_controls(&mut self, ui: &mut Ui, study: &mut Study) {
+        if !self.presets.is_empty() {
+            let selected = match &study.plasma_preset {
+                PlasmaPreset::Saved(name) => Some(name.as_str()),
+                _ => None,
+            };
+            let mut chosen = None;
+            task_field(ui, "Saved preset", Some(&help::preset), |ui, width| {
+                egui::ComboBox::from_id_salt("plasma-preset")
+                    .width(width)
+                    .selected_text(selected.unwrap_or("Choose saved preset"))
+                    .show_ui(ui, |ui| {
+                        for preset in &self.presets {
+                            if ui
+                                .selectable_label(selected == Some(&preset.name), &preset.name)
+                                .clicked()
+                            {
+                                chosen = Some(preset);
+                            }
+                        }
+                    })
+                    .response
+            });
+            if let Some(preset) = chosen {
+                study.plasma_preset = PlasmaPreset::Saved(preset.name.clone());
+                study.plasma = preset.settings;
+            }
+        }
         let validation = study.plasma.validate();
         if self.save_name.is_none() {
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
                         .add_enabled(
-                            self.preset_path.is_some() && validation.is_ok(),
+                            self.preset_path.is_some()
+                                && validation.is_ok()
+                                && !study.selecting_plasma_thickness(),
                             egui::Button::new("Save as preset"),
                         )
                         .on_hover_text("Save the settings from all four tabs under a new name so you can reuse them in another study.")
@@ -200,7 +272,9 @@ impl ToolpathPanel {
                 );
                 save = ui
                     .add_enabled(
-                        !name.trim().is_empty() && validation.is_ok(),
+                        !name.trim().is_empty()
+                            && validation.is_ok()
+                            && !study.selecting_plasma_thickness(),
                         egui::Button::new("Save"),
                     )
                     .clicked();
@@ -210,7 +284,7 @@ impl ToolpathPanel {
                 let name = name.trim().to_owned();
                 match self.save_preset(&name, study.plasma) {
                     Ok(()) => {
-                        study.plasma_preset = Some(name);
+                        study.plasma_preset = PlasmaPreset::Saved(name);
                         self.save_name = None;
                         self.catalog_error = None;
                     }
@@ -267,11 +341,10 @@ impl ToolpathPanel {
     }
 
     fn save_preset(&mut self, name: &str, values: PlasmaSettings) -> Result<(), String> {
-        if name.eq_ignore_ascii_case(DEFAULT_PRESET)
-            || self
-                .presets
-                .iter()
-                .any(|preset| preset.name.eq_ignore_ascii_case(name))
+        if self
+            .presets
+            .iter()
+            .any(|preset| preset.name.eq_ignore_ascii_case(name))
         {
             return Err("A preset with that name already exists".into());
         }

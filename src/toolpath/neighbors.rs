@@ -68,12 +68,20 @@ impl Graph {
         self.0[a].iter().any(|neighbor| neighbor.part == b)
     }
 
-    pub fn part_order(&self, prerequisites: &[&[usize]]) -> Option<Vec<usize>> {
-        part_order(&self.0, prerequisites)
+    pub fn part_order(
+        &self,
+        prerequisites: &[&[usize]],
+        first_part: Option<usize>,
+    ) -> Option<Vec<usize>> {
+        part_order(&self.0, prerequisites, first_part)
     }
 }
 
-fn part_order(graph: &[Vec<Neighbor>], prerequisites: &[&[usize]]) -> Option<Vec<usize>> {
+fn part_order(
+    graph: &[Vec<Neighbor>],
+    prerequisites: &[&[usize]],
+    first_part: Option<usize>,
+) -> Option<Vec<usize>> {
     if graph.len() < 2 {
         return None;
     }
@@ -91,7 +99,7 @@ fn part_order(graph: &[Vec<Neighbor>], prerequisites: &[&[usize]]) -> Option<Vec
         remaining: SEARCH_LIMIT,
     };
     let mut starts: Vec<_> = (0..graph.len())
-        .filter(|&i| prerequisites[i].is_empty())
+        .filter(|&i| prerequisites[i].is_empty() && first_part.is_none_or(|first| first == i))
         .collect();
     starts.sort_by_key(|&i| graph[i].len());
     for start in starts {
@@ -198,7 +206,9 @@ mod tests {
             (10.0, 10.0),
         ]);
         let prerequisites: [&[usize]; 8] = [&[]; 8];
-        let order = Graph::new(&footprints).part_order(&prerequisites).unwrap();
+        let graph = Graph::new(&footprints);
+        let order = graph.part_order(&prerequisites, Some(5)).unwrap();
+        assert_eq!(order[0], 5);
         let mut visited = order.clone();
         visited.sort_unstable();
         assert_eq!(visited, (0..8).collect::<Vec<_>>());
@@ -208,10 +218,7 @@ mod tests {
                 footprints[pair[1]].bounds.center(),
             ) == 10.0
         }));
-        assert_eq!(
-            Graph::new(&footprints).part_order(&prerequisites).unwrap(),
-            order
-        );
+        assert_eq!(graph.part_order(&prerequisites, Some(5)).unwrap(), order);
     }
 
     #[test]
@@ -219,13 +226,13 @@ mod tests {
         let footprints = parts(&[(0.0, 0.0), (10.0, 0.0), (20.0, 0.0)]);
         assert_eq!(
             Graph::new(&footprints)
-                .part_order(&[&[1], &[], &[]])
+                .part_order(&[&[1], &[], &[]], None)
                 .unwrap(),
             [2, 1, 0]
         );
         assert!(
             Graph::new(&footprints)
-                .part_order(&[&[1], &[], &[1]])
+                .part_order(&[&[1], &[], &[1]], None)
                 .is_none()
         );
     }

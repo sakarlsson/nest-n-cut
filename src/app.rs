@@ -38,6 +38,8 @@ pub struct App {
     nest_settings: NestSettings,
     settings_path: Option<PathBuf>,
     settings_error: Option<String>,
+    import_folder_path: Option<PathBuf>,
+    last_import_folder: Option<PathBuf>,
     toolpath_panel: ToolpathPanel,
 }
 
@@ -63,6 +65,10 @@ impl App {
                 Some("Could not locate a settings directory".into()),
             ),
         };
+        let import_folder_path = settings::import_folder_path();
+        let last_import_folder = import_folder_path
+            .as_deref()
+            .and_then(|path| settings::load_import_folder(path).ok().flatten());
         let mut app = Self {
             studies: vec![Study::new(1, "Study 1".into())],
             active: 0,
@@ -74,6 +80,8 @@ impl App {
             nest_settings,
             settings_path,
             settings_error,
+            import_folder_path,
+            last_import_folder,
             toolpath_panel: ToolpathPanel::new(),
         };
         app.import_files(paths);
@@ -358,11 +366,34 @@ impl App {
     }
 
     fn pick_files(&mut self) {
-        if let Some(paths) = rfd::FileDialog::new()
-            .add_filter("DXF drawing", &["dxf"])
-            .pick_files()
+        let mut dialog = rfd::FileDialog::new().add_filter("DXF drawing", &["dxf"]);
+        if let Some(directory) = self
+            .last_import_folder
+            .as_deref()
+            .filter(|directory| directory.is_absolute() && directory.is_dir())
         {
-            self.import_files(paths);
+            dialog = dialog.set_directory(directory);
+        }
+        if let Some(paths) = dialog.pick_files() {
+            self.import_picked_files(paths);
+        }
+    }
+
+    fn import_picked_files(&mut self, paths: Vec<PathBuf>) {
+        let directory = paths
+            .first()
+            .and_then(|path| path.parent())
+            .filter(|directory| directory.is_absolute());
+        let save_result = directory.and_then(|directory| {
+            self.last_import_folder = Some(directory.to_owned());
+            self.import_folder_path
+                .as_deref()
+                .map(|path| settings::save_import_folder(path, directory))
+        });
+        self.import_files(paths);
+        if let Some(Err(error)) = save_result {
+            let status = &mut self.studies[self.active].status;
+            *status = format!("{status} · Could not save the import folder · {error}");
         }
     }
 
@@ -1256,8 +1287,47 @@ mod tests {
             nest_settings: NestSettings::default(),
             settings_path: None,
             settings_error: None,
+            import_folder_path: None,
+            last_import_folder: None,
             toolpath_panel: ToolpathPanel::default(),
         }
+    }
+
+    #[test]
+    fn dxf_picker_remembers_the_selected_folder_across_loads() {
+        let temp = tempfile::tempdir().unwrap();
+        let preference = temp.path().join("config/dxf-import-folder.json");
+        let first = temp.path().join("Drawings å");
+        let second = temp.path().join("More drawings");
+        let drawing = include_bytes!("../example-dxf/example-1-01-Body1-f4.dxf");
+        for folder in [&first, &second] {
+            std::fs::create_dir(folder).unwrap();
+            std::fs::write(folder.join("part.dxf"), drawing).unwrap();
+        }
+
+        let mut app = test_app();
+        app.import_folder_path = Some(preference.clone());
+        assert_eq!(settings::load_import_folder(&preference).unwrap(), None);
+
+        app.import_picked_files(vec![first.join("part.dxf")]);
+        assert_eq!(app.studies[0].parts.len(), 1);
+        assert_eq!(app.last_import_folder.as_deref(), Some(first.as_path()));
+        assert_eq!(
+            settings::load_import_folder(&preference).unwrap(),
+            Some(first.clone())
+        );
+
+        app.import_files(vec![second.join("part.dxf")]);
+        assert_eq!(
+            settings::load_import_folder(&preference).unwrap(),
+            Some(first)
+        );
+
+        app.import_picked_files(vec![second.join("part.dxf")]);
+        assert_eq!(
+            settings::load_import_folder(&preference).unwrap(),
+            Some(second)
+        );
     }
 
     #[test]
@@ -1490,6 +1560,49 @@ mod tests {
         assert!(paints(&frame(&mut app, vec![]), viewport::HIGH_RETRACT));
         app.studies[0].rotate_selected(90.0);
         assert!(!paints(&frame(&mut app, vec![]), viewport::CUT));
+        click_label(&mut app, "Mild steel");
+        click_label(&mut app, "Stainless steel");
+        assert_eq!(app.studies[0].plasma.cut_speed, 3285.0);
+        click_label(&mut app, "3 mm");
+        click_label(&mut app, "0.5 mm");
+        let settings = app.studies[0].plasma;
+        assert_eq!(settings.cut_speed, 8250.0);
+        assert_eq!(settings.kerf_width, 0.6);
+        assert_eq!(settings.cutting_height, 0.5);
+        assert_eq!(settings.pierce_height, 2.0);
+        assert_eq!(settings.pierce_delay, 0.0);
+        assert_eq!(settings.xy_clearance, 1.0);
+        assert!(visible_label(&frame(&mut app, vec![]), "40 A · Air · FineCut").is_some());
+
+        click_label(&mut app, "Stainless steel");
+        click_label(&mut app, "Aluminum");
+        assert!(app.studies[0].selecting_plasma_thickness());
+        click_label(&mut app, "Calculate toolpath");
+        assert!(!app.studies[0].planning_toolpath());
+        click_label(&mut app, "Select thickness");
+        click_label(&mut app, "10 mm");
+        let study = &mut app.studies[0];
+        assert!(!study.selecting_plasma_thickness());
+        assert_eq!(study.plasma.cut_speed, 860.0);
+        assert_eq!(study.plasma.lead_in_speed, 860.0);
+        study.parts.clear();
+        study.append(vec![Profile::new(
+            "Rectangle",
+            rectangle(xy(10.0, 7.0), xy(40.0, 23.0)),
+        )]);
+        let expected = study.plasma;
+        click_label(&mut app, "Calculate toolpath");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            frame(&mut app, vec![]);
+            let study = &app.studies[0];
+            if let Some(path) = &study.toolpath {
+                assert_eq!(path.settings, expected);
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "{}", study.status);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         click_label(&mut app, "Close");
         assert!(!app.toolpath_panel.open);
         click_label(&mut app, "Toolpath");

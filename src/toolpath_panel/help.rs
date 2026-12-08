@@ -124,6 +124,13 @@ pub(super) fn preset(ui: &mut Ui) {
     );
 }
 
+pub(super) fn cut_chart(ui: &mut Ui) {
+    paragraph(
+        ui,
+        "Choose a material and thickness to apply the best-quality settings from the Hypertherm Powermax45 Duramax cut charts. The list includes metric thicknesses with pierce settings.",
+    );
+}
+
 fn paragraph(ui: &mut Ui, text: &str) {
     ui.set_width(260.0);
     ui.add(Label::new(text).wrap());

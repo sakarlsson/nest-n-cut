@@ -12,7 +12,6 @@ mod neighbors;
 mod routing;
 mod sequence;
 
-pub const DEFAULT_PRESET: &str = "3 mm Mild Steel";
 pub const ARC_TOLERANCE: f64 = 0.01;
 
 fn default_xy_clearance() -> f64 {
@@ -527,6 +526,18 @@ mod tests {
                 ContourKind::Outside
             ],
         );
+    }
+
+    #[test]
+    fn starts_with_the_closest_part_even_when_it_is_between_two_neighbors() {
+        let parts = [
+            Profile::new("Right", rectangle(xy(75.0, 15.0), xy(95.0, 35.0))),
+            Profile::new("Top", rectangle(xy(15.0, 75.0), xy(35.0, 95.0))),
+            Profile::new("Closest", rectangle(xy(45.0, 45.0), xy(65.0, 65.0))),
+        ];
+        let path = plan(&sheet(110.0), &parts, PlasmaSettings::default()).unwrap();
+        assert_eq!(path.cuts[0].part_index, 2);
+        assert_eq!(path.high_retract_count, 0);
     }
 
     #[test]

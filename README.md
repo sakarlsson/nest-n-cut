@@ -16,21 +16,15 @@ Open the supplied sample at startup with:
 cargo run --locked -- example-dxf/example-1-01-Body1-f4.dxf
 ```
 
-### GNOME launcher
+### Install for your account
 
-From the repository root, build the app and install its launcher and icon for your account.
+From the repository root, build the release version and install the app, launcher, and icon for your account.
 
 ```sh
-cargo build --locked
-app_id=io.github.sakarlsson.NestAndCut
-data_dir="${XDG_DATA_HOME:-$HOME/.local/share}"
-install -Dm644 "assets/$app_id.png" "$data_dir/icons/hicolor/256x256/apps/$app_id.png"
-install -d "$data_dir/applications"
-desktop-file-install --dir="$data_dir/applications" \
-  --set-key=Exec --set-value="\"$PWD/target/debug/nest-n-cut\"" "assets/$app_id.desktop"
+make install
 ```
 
-Open **Nest & Cut** from Activities. Repeat the launcher installation if you move the checkout.
+Open **Nest & Cut** from GNOME Activities. The executable installs to `~/.local/bin`. The launcher and icon install under `$XDG_DATA_HOME` or `~/.local/share`. Run `make install` again to update the installed copy. Use `make build` to build the release version in the checkout.
 
 ## Arrange profiles
 
@@ -45,7 +39,7 @@ Open **Nest & Cut** from Activities. Repeat the launcher installation if you mov
 
 The importer reads closed planar outlines made from lines, arcs, circles, ellipses, or 2D polylines, including bulge arcs. The workspace uses millimetres and treats unitless DXFs as millimetres. Convert splines to polylines and explode block inserts before import.
 
-After placing or nesting profiles, open **Toolpath** in the ribbon, choose a plasma preset, and click **Calculate toolpath**. Settings are grouped under **Cut**, **Lead-in**, **Piercing**, and **Travel**. The planner finishes each part’s holes and outside contour as a group. It routes ordinary travel around already cut parts and hole slugs using **XY clearance** and lifts to **Travel retract**. Orbit view shows the lift, travel, and descent. Moves that need **High retract** are shown in pink. **Save as preset** adds the current settings to the shared catalog. Study settings and previews are held in memory. G-code export is deferred.
+After placing or nesting profiles, open **Toolpath** in the ribbon, choose a **Material** and **Thickness**, and click **Calculate toolpath**. The bundled Hypertherm Powermax45 Duramax charts supply best-quality metric settings for pierce starts. The panel shows the current and consumables for the selected row. Settings are grouped under **Cut**, **Lead-in**, **Piercing**, and **Travel**. The planner finishes each part’s holes and outside contour as a group. It routes ordinary travel around already cut parts and hole slugs using **XY clearance** and lifts to **Travel retract**. Orbit view shows the lift, travel, and descent. Moves that need **High retract** are shown in pink. **Save as preset** adds the current settings to the shared catalog. Study settings and previews are held in memory. G-code export is deferred.
 
 ## SolidCraft import endpoint
 

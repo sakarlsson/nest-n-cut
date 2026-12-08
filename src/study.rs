@@ -8,9 +8,10 @@ use eframe::egui;
 use geo::Rect;
 
 use crate::{
+    cut_data::{CutPreset, Material},
     geometry::{ORIGIN, Outline, Profile, XY, rectangle, rotate, union, xy},
     nesting::{NestResult, NestSettings, nest},
-    toolpath::{self, DEFAULT_PRESET, PlasmaSettings, SpacingCheck, Toolpath},
+    toolpath::{self, PlasmaSettings, SpacingCheck, Toolpath},
     viewport::View,
 };
 
@@ -24,11 +25,18 @@ pub struct Study {
     pub status: String,
     pub nesting: Option<Receiver<NestResult>>,
     pub plasma: PlasmaSettings,
-    pub plasma_preset: Option<String>,
+    pub plasma_preset: PlasmaPreset,
     pub toolpath: Option<Toolpath>,
     pub toolpath_error: Option<String>,
     toolpath_work: Option<ToolpathWork>,
     spacing: Option<SpacingCheck>,
+}
+
+pub enum PlasmaPreset {
+    Chart(&'static CutPreset),
+    SelectingThickness(Material),
+    Saved(String),
+    Custom,
 }
 
 struct ToolpathWork {
@@ -38,6 +46,9 @@ struct ToolpathWork {
 
 impl Study {
     pub fn new(id: u64, name: String) -> Self {
+        let preset = Material::MildSteel
+            .preset(3.0)
+            .expect("the bundled charts contain the default preset");
         Self {
             id,
             name,
@@ -47,8 +58,8 @@ impl Study {
             view: View::default(),
             status: "Ready".into(),
             nesting: None,
-            plasma: PlasmaSettings::default(),
-            plasma_preset: Some(DEFAULT_PRESET.into()),
+            plasma: preset.settings(PlasmaSettings::default()),
+            plasma_preset: PlasmaPreset::Chart(preset),
             toolpath: None,
             toolpath_error: None,
             toolpath_work: None,
@@ -205,7 +216,11 @@ impl Study {
     }
 
     pub fn refresh_spacing(&mut self, ctx: &egui::Context) {
-        if self.spacing.is_none() && self.nesting.is_none() && !self.view.moving_parts() {
+        if self.spacing.is_none()
+            && self.nesting.is_none()
+            && !self.view.moving_parts()
+            && !self.selecting_plasma_thickness()
+        {
             self.spacing = Some(toolpath::check_spacing(&self.parts, self.plasma));
             ctx.request_repaint();
         }
@@ -225,8 +240,16 @@ impl Study {
         self.toolpath_work.is_some()
     }
 
+    pub fn selecting_plasma_thickness(&self) -> bool {
+        matches!(self.plasma_preset, PlasmaPreset::SelectingThickness(_))
+    }
+
     pub fn start_toolpath(&mut self, ctx: &egui::Context) {
-        if self.planning_toolpath() || self.nesting.is_some() || self.parts.is_empty() {
+        if self.planning_toolpath()
+            || self.nesting.is_some()
+            || self.parts.is_empty()
+            || self.selecting_plasma_thickness()
+        {
             return;
         }
         self.toolpath = None;

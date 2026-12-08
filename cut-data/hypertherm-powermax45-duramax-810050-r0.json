@@ -1,0 +1,2407 @@
+{
+  "manufacturer": "Hypertherm",
+  "machine": "Powermax45",
+  "torch": "Duramax machine torch",
+  "source": {
+    "filename": "GDE_810050_R0_Duramax_Cut_Charts_Powermax45.pdf",
+    "title": "Duramax Machine Torch Cut Charts for the Powermax45",
+    "document_number": "810050",
+    "revision": 0,
+    "published": "2018-01",
+    "cut_chart_pages": [
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13
+    ],
+    "notes": [
+      "The guide covers Duramax machine torches on the Powermax45. It refers Powermax45 XP users to Operator Manual 809240 and Powermax45 users with a T45m torch to Operator Manual 805780.",
+      "Hypertherm collected these starting settings under laboratory conditions using new consumables. The guide reports kerf widths measured at the best-quality settings for reference.",
+      "Metric and English rows are transcribed separately. Gauge rows retain their published gauge designation. A null value means the chart did not specify a value for that field."
+    ]
+  },
+  "consumable_sets": {
+    "shielded_45a": {
+      "shield": "220817",
+      "retaining_cap": "220854",
+      "ohmic_retaining_cap": "220953",
+      "nozzle": "220941",
+      "electrode": "220842",
+      "swirl_ring": "220857"
+    },
+    "finecut": {
+      "deflector": "220955",
+      "shield": "220948",
+      "retaining_cap": "220854",
+      "ohmic_retaining_cap": "220953",
+      "nozzle": "220930",
+      "electrode": "220842",
+      "swirl_ring": "220947"
+    }
+  },
+  "charts": [
+    {
+      "id": "mild_steel_45a_air_shielded",
+      "source_page": 6,
+      "material": "Mild steel",
+      "process": "45 A",
+      "gas": "Air",
+      "shielding": [
+        "shielded"
+      ],
+      "consumable_set": "shielded_45a",
+      "gas_flow": {
+        "hot_cutflow": {
+          "slpm": 151,
+          "scfh": 320
+        },
+        "cold_postflow": {
+          "slpm": 184,
+          "scfh": 390
+        }
+      },
+      "metric": [
+        {
+          "thickness_mm": 2,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_mm": 1.5,
+          "pierce_height_mm": 3.8,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.2,
+          "kerf_width_mm": 1.4,
+          "best_quality": {
+            "cut_speed_mm_per_min": 5560,
+            "arc_voltage_v": 128
+          },
+          "production": {
+            "cut_speed_mm_per_min": 7910,
+            "arc_voltage_v": 125
+          }
+        },
+        {
+          "thickness_mm": 3,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_mm": 1.5,
+          "pierce_height_mm": 3.8,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.2,
+          "kerf_width_mm": 1.4,
+          "best_quality": {
+            "cut_speed_mm_per_min": 3960,
+            "arc_voltage_v": 128
+          },
+          "production": {
+            "cut_speed_mm_per_min": 5590,
+            "arc_voltage_v": 128
+          }
+        },
+        {
+          "thickness_mm": 4,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_mm": 1.5,
+          "pierce_height_mm": 3.8,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.4,
+          "kerf_width_mm": 1.5,
+          "best_quality": {
+            "cut_speed_mm_per_min": 2800,
+            "arc_voltage_v": 128
+          },
+          "production": {
+            "cut_speed_mm_per_min": 3960,
+            "arc_voltage_v": 128
+          }
+        },
+        {
+          "thickness_mm": 6,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_mm": 1.5,
+          "pierce_height_mm": 3.8,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.6,
+          "kerf_width_mm": 1.5,
+          "best_quality": {
+            "cut_speed_mm_per_min": 1430,
+            "arc_voltage_v": 130
+          },
+          "production": {
+            "cut_speed_mm_per_min": 2110,
+            "arc_voltage_v": 127
+          }
+        },
+        {
+          "thickness_mm": 8,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_mm": 1.5,
+          "pierce_height_mm": 3.8,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.6,
+          "kerf_width_mm": 1.7,
+          "best_quality": {
+            "cut_speed_mm_per_min": 1020,
+            "arc_voltage_v": 133
+          },
+          "production": {
+            "cut_speed_mm_per_min": 1385,
+            "arc_voltage_v": 130
+          }
+        },
+        {
+          "thickness_mm": 10,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_mm": 1.5,
+          "pierce_height_mm": 3.8,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.8,
+          "kerf_width_mm": 1.8,
+          "best_quality": {
+            "cut_speed_mm_per_min": 780,
+            "arc_voltage_v": 136
+          },
+          "production": {
+            "cut_speed_mm_per_min": 920,
+            "arc_voltage_v": 134
+          }
+        },
+        {
+          "thickness_mm": 12,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_mm": 1.5,
+          "pierce_height_mm": 3.8,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 1,
+          "kerf_width_mm": 1.9,
+          "best_quality": {
+            "cut_speed_mm_per_min": 540,
+            "arc_voltage_v": 140
+          },
+          "production": {
+            "cut_speed_mm_per_min": 690,
+            "arc_voltage_v": 138
+          }
+        },
+        {
+          "thickness_mm": 16,
+          "current_a": 45,
+          "start_method": "edge_start",
+          "cut_height_mm": null,
+          "pierce_height_mm": null,
+          "pierce_height_percent": null,
+          "pierce_delay_s": null,
+          "kerf_width_mm": 2.1,
+          "best_quality": {
+            "cut_speed_mm_per_min": 310,
+            "arc_voltage_v": 146
+          },
+          "production": {
+            "cut_speed_mm_per_min": 400,
+            "arc_voltage_v": 141
+          }
+        },
+        {
+          "thickness_mm": 20,
+          "current_a": 45,
+          "start_method": "edge_start",
+          "cut_height_mm": null,
+          "pierce_height_mm": null,
+          "pierce_height_percent": null,
+          "pierce_delay_s": null,
+          "kerf_width_mm": 2.3,
+          "best_quality": {
+            "cut_speed_mm_per_min": 170,
+            "arc_voltage_v": 152
+          },
+          "production": {
+            "cut_speed_mm_per_min": 240,
+            "arc_voltage_v": 147
+          }
+        },
+        {
+          "thickness_mm": 25,
+          "current_a": 45,
+          "start_method": "edge_start",
+          "cut_height_mm": null,
+          "pierce_height_mm": null,
+          "pierce_height_percent": null,
+          "pierce_delay_s": null,
+          "kerf_width_mm": 3,
+          "best_quality": {
+            "cut_speed_mm_per_min": 110,
+            "arc_voltage_v": 157
+          },
+          "production": {
+            "cut_speed_mm_per_min": 145,
+            "arc_voltage_v": 154
+          }
+        }
+      ],
+      "english": [
+        {
+          "thickness_label": "16 GA",
+          "thickness_gauge": 16,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_in": 0.06,
+          "pierce_height_in": 0.15,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.1,
+          "kerf_width_in": 0.053,
+          "best_quality": {
+            "cut_speed_in_per_min": 249,
+            "arc_voltage_v": 128
+          },
+          "production": {
+            "cut_speed_in_per_min": 320,
+            "arc_voltage_v": 125
+          }
+        },
+        {
+          "thickness_label": "14 GA",
+          "thickness_gauge": 14,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_in": 0.06,
+          "pierce_height_in": 0.15,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.2,
+          "kerf_width_in": 0.054,
+          "best_quality": {
+            "cut_speed_in_per_min": 225,
+            "arc_voltage_v": 128
+          },
+          "production": {
+            "cut_speed_in_per_min": 320,
+            "arc_voltage_v": 125
+          }
+        },
+        {
+          "thickness_label": "10 GA",
+          "thickness_gauge": 10,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_in": 0.06,
+          "pierce_height_in": 0.15,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.4,
+          "kerf_width_in": 0.057,
+          "best_quality": {
+            "cut_speed_in_per_min": 129,
+            "arc_voltage_v": 128
+          },
+          "production": {
+            "cut_speed_in_per_min": 181,
+            "arc_voltage_v": 128
+          }
+        },
+        {
+          "thickness_label": "3/16",
+          "thickness_in": 0.1875,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_in": 0.06,
+          "pierce_height_in": 0.15,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.5,
+          "kerf_width_in": 0.059,
+          "best_quality": {
+            "cut_speed_in_per_min": 85,
+            "arc_voltage_v": 129
+          },
+          "production": {
+            "cut_speed_in_per_min": 122,
+            "arc_voltage_v": 127
+          }
+        },
+        {
+          "thickness_label": "1/4",
+          "thickness_in": 0.25,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_in": 0.06,
+          "pierce_height_in": 0.15,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.6,
+          "kerf_width_in": 0.061,
+          "best_quality": {
+            "cut_speed_in_per_min": 48,
+            "arc_voltage_v": 130
+          },
+          "production": {
+            "cut_speed_in_per_min": 72,
+            "arc_voltage_v": 127
+          }
+        },
+        {
+          "thickness_label": "3/8",
+          "thickness_in": 0.375,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_in": 0.06,
+          "pierce_height_in": 0.15,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.8,
+          "kerf_width_in": 0.069,
+          "best_quality": {
+            "cut_speed_in_per_min": 33,
+            "arc_voltage_v": 136
+          },
+          "production": {
+            "cut_speed_in_per_min": 38,
+            "arc_voltage_v": 133
+          }
+        },
+        {
+          "thickness_label": "1/2",
+          "thickness_in": 0.5,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_in": 0.06,
+          "pierce_height_in": 0.15,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 1,
+          "kerf_width_in": 0.077,
+          "best_quality": {
+            "cut_speed_in_per_min": 18,
+            "arc_voltage_v": 141
+          },
+          "production": {
+            "cut_speed_in_per_min": 24,
+            "arc_voltage_v": 139
+          }
+        },
+        {
+          "thickness_label": "5/8",
+          "thickness_in": 0.625,
+          "current_a": 45,
+          "start_method": "edge_start",
+          "cut_height_in": null,
+          "pierce_height_in": null,
+          "pierce_height_percent": null,
+          "pierce_delay_s": null,
+          "kerf_width_in": 0.082,
+          "best_quality": {
+            "cut_speed_in_per_min": 13,
+            "arc_voltage_v": 146
+          },
+          "production": {
+            "cut_speed_in_per_min": 16,
+            "arc_voltage_v": 141
+          }
+        },
+        {
+          "thickness_label": "3/4",
+          "thickness_in": 0.75,
+          "current_a": 45,
+          "start_method": "edge_start",
+          "cut_height_in": null,
+          "pierce_height_in": null,
+          "pierce_height_percent": null,
+          "pierce_delay_s": null,
+          "kerf_width_in": 0.086,
+          "best_quality": {
+            "cut_speed_in_per_min": 7,
+            "arc_voltage_v": 151
+          },
+          "production": {
+            "cut_speed_in_per_min": 10,
+            "arc_voltage_v": 145
+          }
+        },
+        {
+          "thickness_label": "7/8",
+          "thickness_in": 0.875,
+          "current_a": 45,
+          "start_method": "edge_start",
+          "cut_height_in": null,
+          "pierce_height_in": null,
+          "pierce_height_percent": null,
+          "pierce_delay_s": null,
+          "kerf_width_in": 0.103,
+          "best_quality": {
+            "cut_speed_in_per_min": 6,
+            "arc_voltage_v": 154
+          },
+          "production": {
+            "cut_speed_in_per_min": 7,
+            "arc_voltage_v": 151
+          }
+        },
+        {
+          "thickness_label": "1",
+          "thickness_in": 1.0,
+          "current_a": 45,
+          "start_method": "edge_start",
+          "cut_height_in": null,
+          "pierce_height_in": null,
+          "pierce_height_percent": null,
+          "pierce_delay_s": null,
+          "kerf_width_in": 0.119,
+          "best_quality": {
+            "cut_speed_in_per_min": 4,
+            "arc_voltage_v": 157
+          },
+          "production": {
+            "cut_speed_in_per_min": 6,
+            "arc_voltage_v": 154
+          }
+        }
+      ]
+    },
+    {
+      "id": "stainless_steel_45a_air_shielded",
+      "source_page": 7,
+      "material": "Stainless steel",
+      "process": "45 A",
+      "gas": "Air",
+      "shielding": [
+        "shielded"
+      ],
+      "consumable_set": "shielded_45a",
+      "gas_flow": {
+        "hot_cutflow": {
+          "slpm": 151,
+          "scfh": 320
+        },
+        "cold_postflow": {
+          "slpm": 184,
+          "scfh": 390
+        }
+      },
+      "metric": [
+        {
+          "thickness_mm": 2,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_mm": 1.5,
+          "pierce_height_mm": 3.8,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.1,
+          "kerf_width_mm": 0.6,
+          "best_quality": {
+            "cut_speed_mm_per_min": 5620,
+            "arc_voltage_v": 126
+          },
+          "production": {
+            "cut_speed_mm_per_min": 7830,
+            "arc_voltage_v": 129
+          }
+        },
+        {
+          "thickness_mm": 3,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_mm": 1.5,
+          "pierce_height_mm": 3.8,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.2,
+          "kerf_width_mm": 0.9,
+          "best_quality": {
+            "cut_speed_mm_per_min": 3285,
+            "arc_voltage_v": 129
+          },
+          "production": {
+            "cut_speed_mm_per_min": 4725,
+            "arc_voltage_v": 128
+          }
+        },
+        {
+          "thickness_mm": 4,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_mm": 1.5,
+          "pierce_height_mm": 3.8,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.4,
+          "kerf_width_mm": 1.1,
+          "best_quality": {
+            "cut_speed_mm_per_min": 1995,
+            "arc_voltage_v": 130
+          },
+          "production": {
+            "cut_speed_mm_per_min": 2960,
+            "arc_voltage_v": 129
+          }
+        },
+        {
+          "thickness_mm": 6,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_mm": 1.5,
+          "pierce_height_mm": 3.8,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.6,
+          "kerf_width_mm": 1.2,
+          "best_quality": {
+            "cut_speed_mm_per_min": 1145,
+            "arc_voltage_v": 131
+          },
+          "production": {
+            "cut_speed_mm_per_min": 1695,
+            "arc_voltage_v": 131
+          }
+        },
+        {
+          "thickness_mm": 8,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_mm": 1.5,
+          "pierce_height_mm": 3.8,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.6,
+          "kerf_width_mm": 1.4,
+          "best_quality": {
+            "cut_speed_mm_per_min": 830,
+            "arc_voltage_v": 134
+          },
+          "production": {
+            "cut_speed_mm_per_min": 1100,
+            "arc_voltage_v": 134
+          }
+        },
+        {
+          "thickness_mm": 10,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_mm": 1.5,
+          "pierce_height_mm": 3.8,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.8,
+          "kerf_width_mm": 1.6,
+          "best_quality": {
+            "cut_speed_mm_per_min": 605,
+            "arc_voltage_v": 137
+          },
+          "production": {
+            "cut_speed_mm_per_min": 870,
+            "arc_voltage_v": 137
+          }
+        },
+        {
+          "thickness_mm": 12,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_mm": 1.5,
+          "pierce_height_mm": 4.6,
+          "pierce_height_percent": 300,
+          "pierce_delay_s": 1.2,
+          "kerf_width_mm": 1.8,
+          "best_quality": {
+            "cut_speed_mm_per_min": 380,
+            "arc_voltage_v": 141
+          },
+          "production": {
+            "cut_speed_mm_per_min": 540,
+            "arc_voltage_v": 139
+          }
+        },
+        {
+          "thickness_mm": 16,
+          "current_a": 45,
+          "start_method": "edge_start",
+          "cut_height_mm": 1.5,
+          "pierce_height_mm": null,
+          "pierce_height_percent": null,
+          "pierce_delay_s": null,
+          "kerf_width_mm": 2.4,
+          "best_quality": {
+            "cut_speed_mm_per_min": 240,
+            "arc_voltage_v": 145
+          },
+          "production": {
+            "cut_speed_mm_per_min": 320,
+            "arc_voltage_v": 142
+          }
+        },
+        {
+          "thickness_mm": 20,
+          "current_a": 45,
+          "start_method": "edge_start",
+          "cut_height_mm": 1.5,
+          "pierce_height_mm": null,
+          "pierce_height_percent": null,
+          "pierce_delay_s": null,
+          "kerf_width_mm": 3.1,
+          "best_quality": {
+            "cut_speed_mm_per_min": 160,
+            "arc_voltage_v": 149
+          },
+          "production": {
+            "cut_speed_mm_per_min": 205,
+            "arc_voltage_v": 146
+          }
+        }
+      ],
+      "english": [
+        {
+          "thickness_label": "16 GA",
+          "thickness_gauge": 16,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_in": 0.06,
+          "pierce_height_in": 0.15,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.1,
+          "kerf_width_in": 0.017,
+          "best_quality": {
+            "cut_speed_in_per_min": 237,
+            "arc_voltage_v": 125
+          },
+          "production": {
+            "cut_speed_in_per_min": 320,
+            "arc_voltage_v": 128
+          }
+        },
+        {
+          "thickness_label": "14 GA",
+          "thickness_gauge": 14,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_in": 0.06,
+          "pierce_height_in": 0.15,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.2,
+          "kerf_width_in": 0.022,
+          "best_quality": {
+            "cut_speed_in_per_min": 230,
+            "arc_voltage_v": 126
+          },
+          "production": {
+            "cut_speed_in_per_min": 320,
+            "arc_voltage_v": 129
+          }
+        },
+        {
+          "thickness_label": "10 GA",
+          "thickness_gauge": 10,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_in": 0.06,
+          "pierce_height_in": 0.15,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.4,
+          "kerf_width_in": 0.041,
+          "best_quality": {
+            "cut_speed_in_per_min": 90,
+            "arc_voltage_v": 130
+          },
+          "production": {
+            "cut_speed_in_per_min": 134,
+            "arc_voltage_v": 128
+          }
+        },
+        {
+          "thickness_label": "3/16",
+          "thickness_in": 0.1875,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_in": 0.06,
+          "pierce_height_in": 0.15,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.5,
+          "kerf_width_in": 0.044,
+          "best_quality": {
+            "cut_speed_in_per_min": 63,
+            "arc_voltage_v": 131
+          },
+          "production": {
+            "cut_speed_in_per_min": 93,
+            "arc_voltage_v": 130
+          }
+        },
+        {
+          "thickness_label": "1/4",
+          "thickness_in": 0.25,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_in": 0.06,
+          "pierce_height_in": 0.15,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.6,
+          "kerf_width_in": 0.047,
+          "best_quality": {
+            "cut_speed_in_per_min": 40,
+            "arc_voltage_v": 131
+          },
+          "production": {
+            "cut_speed_in_per_min": 59,
+            "arc_voltage_v": 131
+          }
+        },
+        {
+          "thickness_label": "3/8",
+          "thickness_in": 0.375,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_in": 0.06,
+          "pierce_height_in": 0.15,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.8,
+          "kerf_width_in": 0.061,
+          "best_quality": {
+            "cut_speed_in_per_min": 26,
+            "arc_voltage_v": 137
+          },
+          "production": {
+            "cut_speed_in_per_min": 29,
+            "arc_voltage_v": 136
+          }
+        },
+        {
+          "thickness_label": "1/2",
+          "thickness_in": 0.5,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_in": 0.06,
+          "pierce_height_in": 0.18,
+          "pierce_height_percent": 300,
+          "pierce_delay_s": 1.2,
+          "kerf_width_in": 0.075,
+          "best_quality": {
+            "cut_speed_in_per_min": 12,
+            "arc_voltage_v": 142
+          },
+          "production": {
+            "cut_speed_in_per_min": 19,
+            "arc_voltage_v": 140
+          }
+        },
+        {
+          "thickness_label": "5/8",
+          "thickness_in": 0.625,
+          "current_a": 45,
+          "start_method": "edge_start",
+          "cut_height_in": 0.06,
+          "pierce_height_in": null,
+          "pierce_height_percent": null,
+          "pierce_delay_s": null,
+          "kerf_width_in": 0.096,
+          "best_quality": {
+            "cut_speed_in_per_min": 10,
+            "arc_voltage_v": 145
+          },
+          "production": {
+            "cut_speed_in_per_min": 13,
+            "arc_voltage_v": 142
+          }
+        },
+        {
+          "thickness_label": "3/4",
+          "thickness_in": 0.75,
+          "current_a": 45,
+          "start_method": "edge_start",
+          "cut_height_in": 0.06,
+          "pierce_height_in": null,
+          "pierce_height_percent": null,
+          "pierce_delay_s": null,
+          "kerf_width_in": 0.116,
+          "best_quality": {
+            "cut_speed_in_per_min": 7,
+            "arc_voltage_v": 148
+          },
+          "production": {
+            "cut_speed_in_per_min": 9,
+            "arc_voltage_v": 145
+          }
+        },
+        {
+          "thickness_label": "7/8",
+          "thickness_in": 0.875,
+          "current_a": 45,
+          "start_method": "edge_start",
+          "cut_height_in": 0.06,
+          "pierce_height_in": null,
+          "pierce_height_percent": null,
+          "pierce_delay_s": null,
+          "kerf_width_in": 0.137,
+          "best_quality": {
+            "cut_speed_in_per_min": 5,
+            "arc_voltage_v": 151
+          },
+          "production": {
+            "cut_speed_in_per_min": 6,
+            "arc_voltage_v": 149
+          }
+        }
+      ]
+    },
+    {
+      "id": "aluminum_45a_air_shielded",
+      "source_page": 8,
+      "material": "Aluminum",
+      "process": "45 A",
+      "gas": "Air",
+      "shielding": [
+        "shielded"
+      ],
+      "consumable_set": "shielded_45a",
+      "gas_flow": {
+        "hot_cutflow": {
+          "slpm": 151,
+          "scfh": 320
+        },
+        "cold_postflow": {
+          "slpm": 184,
+          "scfh": 390
+        }
+      },
+      "metric": [
+        {
+          "thickness_mm": 2,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_mm": 1.5,
+          "pierce_height_mm": 3.8,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.1,
+          "kerf_width_mm": 1.3,
+          "best_quality": {
+            "cut_speed_mm_per_min": 7890,
+            "arc_voltage_v": 121
+          },
+          "production": {
+            "cut_speed_mm_per_min": 9585,
+            "arc_voltage_v": 134
+          }
+        },
+        {
+          "thickness_mm": 3,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_mm": 1.5,
+          "pierce_height_mm": 3.8,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.2,
+          "kerf_width_mm": 1.5,
+          "best_quality": {
+            "cut_speed_mm_per_min": 4850,
+            "arc_voltage_v": 130
+          },
+          "production": {
+            "cut_speed_mm_per_min": 7120,
+            "arc_voltage_v": 129
+          }
+        },
+        {
+          "thickness_mm": 4,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_mm": 1.5,
+          "pierce_height_mm": 3.8,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.4,
+          "kerf_width_mm": 1.5,
+          "best_quality": {
+            "cut_speed_mm_per_min": 3670,
+            "arc_voltage_v": 133
+          },
+          "production": {
+            "cut_speed_mm_per_min": 5650,
+            "arc_voltage_v": 129
+          }
+        },
+        {
+          "thickness_mm": 6,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_mm": 1.5,
+          "pierce_height_mm": 3.8,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.5,
+          "kerf_width_mm": 1.6,
+          "best_quality": {
+            "cut_speed_mm_per_min": 2060,
+            "arc_voltage_v": 139
+          },
+          "production": {
+            "cut_speed_mm_per_min": 3095,
+            "arc_voltage_v": 132
+          }
+        },
+        {
+          "thickness_mm": 8,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_mm": 1.5,
+          "pierce_height_mm": 3.8,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.6,
+          "kerf_width_mm": 1.7,
+          "best_quality": {
+            "cut_speed_mm_per_min": 1330,
+            "arc_voltage_v": 139
+          },
+          "production": {
+            "cut_speed_mm_per_min": 1830,
+            "arc_voltage_v": 136
+          }
+        },
+        {
+          "thickness_mm": 10,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_mm": 1.5,
+          "pierce_height_mm": 3.8,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.7,
+          "kerf_width_mm": 1.9,
+          "best_quality": {
+            "cut_speed_mm_per_min": 860,
+            "arc_voltage_v": 142
+          },
+          "production": {
+            "cut_speed_mm_per_min": 1015,
+            "arc_voltage_v": 140
+          }
+        },
+        {
+          "thickness_mm": 12,
+          "current_a": 45,
+          "start_method": "edge_start",
+          "cut_height_mm": 1.5,
+          "pierce_height_mm": null,
+          "pierce_height_percent": null,
+          "pierce_delay_s": null,
+          "kerf_width_mm": 2,
+          "best_quality": {
+            "cut_speed_mm_per_min": 620,
+            "arc_voltage_v": 144
+          },
+          "production": {
+            "cut_speed_mm_per_min": 745,
+            "arc_voltage_v": 142
+          }
+        },
+        {
+          "thickness_mm": 16,
+          "current_a": 45,
+          "start_method": "edge_start",
+          "cut_height_mm": 1.5,
+          "pierce_height_mm": null,
+          "pierce_height_percent": null,
+          "pierce_delay_s": null,
+          "kerf_width_mm": 2.5,
+          "best_quality": {
+            "cut_speed_mm_per_min": 360,
+            "arc_voltage_v": 152
+          },
+          "production": {
+            "cut_speed_mm_per_min": 340,
+            "arc_voltage_v": 148
+          }
+        }
+      ],
+      "english": [
+        {
+          "thickness_label": "1/10",
+          "thickness_in": 0.1,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_in": 0.06,
+          "pierce_height_in": 0.15,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.2,
+          "kerf_width_in": 0.056,
+          "best_quality": {
+            "cut_speed_in_per_min": 240,
+            "arc_voltage_v": 126
+          },
+          "production": {
+            "cut_speed_in_per_min": 320,
+            "arc_voltage_v": 131
+          }
+        },
+        {
+          "thickness_label": "1/8",
+          "thickness_in": 0.125,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_in": 0.06,
+          "pierce_height_in": 0.15,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.4,
+          "kerf_width_in": 0.06,
+          "best_quality": {
+            "cut_speed_in_per_min": 170,
+            "arc_voltage_v": 131
+          },
+          "production": {
+            "cut_speed_in_per_min": 263,
+            "arc_voltage_v": 128
+          }
+        },
+        {
+          "thickness_label": "3/16",
+          "thickness_in": 0.1875,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_in": 0.06,
+          "pierce_height_in": 0.15,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.4,
+          "kerf_width_in": 0.061,
+          "best_quality": {
+            "cut_speed_in_per_min": 120,
+            "arc_voltage_v": 134
+          },
+          "production": {
+            "cut_speed_in_per_min": 184,
+            "arc_voltage_v": 130
+          }
+        },
+        {
+          "thickness_label": "1/4",
+          "thickness_in": 0.25,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_in": 0.06,
+          "pierce_height_in": 0.15,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.5,
+          "kerf_width_in": 0.063,
+          "best_quality": {
+            "cut_speed_in_per_min": 70,
+            "arc_voltage_v": 137
+          },
+          "production": {
+            "cut_speed_in_per_min": 104,
+            "arc_voltage_v": 132
+          }
+        },
+        {
+          "thickness_label": "3/8",
+          "thickness_in": 0.375,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_in": 0.06,
+          "pierce_height_in": 0.15,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.7,
+          "kerf_width_in": 0.073,
+          "best_quality": {
+            "cut_speed_in_per_min": 36,
+            "arc_voltage_v": 141
+          },
+          "production": {
+            "cut_speed_in_per_min": 42,
+            "arc_voltage_v": 139
+          }
+        },
+        {
+          "thickness_label": "1/2",
+          "thickness_in": 0.5,
+          "current_a": 45,
+          "start_method": "edge_start",
+          "cut_height_in": 0.06,
+          "pierce_height_in": null,
+          "pierce_height_percent": null,
+          "pierce_delay_s": null,
+          "kerf_width_in": 0.082,
+          "best_quality": {
+            "cut_speed_in_per_min": 21,
+            "arc_voltage_v": 145
+          },
+          "production": {
+            "cut_speed_in_per_min": 26,
+            "arc_voltage_v": 143
+          }
+        },
+        {
+          "thickness_label": "5/8",
+          "thickness_in": 0.625,
+          "current_a": 45,
+          "start_method": "edge_start",
+          "cut_height_in": 0.06,
+          "pierce_height_in": null,
+          "pierce_height_percent": null,
+          "pierce_delay_s": null,
+          "kerf_width_in": 0.1,
+          "best_quality": {
+            "cut_speed_in_per_min": 15,
+            "arc_voltage_v": 152
+          },
+          "production": {
+            "cut_speed_in_per_min": 14,
+            "arc_voltage_v": 148
+          }
+        },
+        {
+          "thickness_label": "3/4",
+          "thickness_in": 0.75,
+          "current_a": 45,
+          "start_method": "edge_start",
+          "cut_height_in": 0.06,
+          "pierce_height_in": null,
+          "pierce_height_percent": null,
+          "pierce_delay_s": null,
+          "kerf_width_in": 0.117,
+          "best_quality": {
+            "cut_speed_in_per_min": 8,
+            "arc_voltage_v": 158
+          },
+          "production": {
+            "cut_speed_in_per_min": 9,
+            "arc_voltage_v": 153
+          }
+        }
+      ]
+    },
+    {
+      "id": "mild_steel_finecut_air",
+      "source_page": 9,
+      "material": "Mild steel",
+      "process": "FineCut",
+      "gas": "Air",
+      "shielding": [
+        "shielded",
+        "unshielded"
+      ],
+      "consumable_set": "finecut",
+      "gas_flow": {
+        "hot_cutflow": {
+          "slpm": 155,
+          "scfh": 330
+        },
+        "cold_postflow": {
+          "slpm": 215,
+          "scfh": 460
+        }
+      },
+      "metric": [
+        {
+          "thickness_mm": 0.5,
+          "current_a": 40,
+          "start_method": "pierce",
+          "cut_height_mm": 1.5,
+          "pierce_height_mm": 3.8,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.0,
+          "kerf_width_mm": 0.7,
+          "recommended": {
+            "cut_speed_mm_per_min": 8250,
+            "arc_voltage_v": 78
+          }
+        },
+        {
+          "thickness_mm": 0.6,
+          "current_a": 40,
+          "start_method": "pierce",
+          "cut_height_mm": 1.5,
+          "pierce_height_mm": 3.8,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.0,
+          "kerf_width_mm": 0.7,
+          "recommended": {
+            "cut_speed_mm_per_min": 8250,
+            "arc_voltage_v": 78
+          }
+        },
+        {
+          "thickness_mm": 0.8,
+          "current_a": 40,
+          "start_method": "pierce",
+          "cut_height_mm": 1.5,
+          "pierce_height_mm": 3.8,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.1,
+          "kerf_width_mm": 0.6,
+          "recommended": {
+            "cut_speed_mm_per_min": 8250,
+            "arc_voltage_v": 78
+          }
+        },
+        {
+          "thickness_mm": 1,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_mm": 1.5,
+          "pierce_height_mm": 3.8,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.2,
+          "kerf_width_mm": 0.7,
+          "recommended": {
+            "cut_speed_mm_per_min": 8250,
+            "arc_voltage_v": 78
+          }
+        },
+        {
+          "thickness_mm": 1.5,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_mm": 1.5,
+          "pierce_height_mm": 3.8,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.4,
+          "kerf_width_mm": 1.2,
+          "recommended": {
+            "cut_speed_mm_per_min": 6400,
+            "arc_voltage_v": 78
+          }
+        },
+        {
+          "thickness_mm": 2,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_mm": 1.5,
+          "pierce_height_mm": 3.8,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.4,
+          "kerf_width_mm": 1.3,
+          "recommended": {
+            "cut_speed_mm_per_min": 4800,
+            "arc_voltage_v": 78
+          }
+        },
+        {
+          "thickness_mm": 3,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_mm": 1.5,
+          "pierce_height_mm": 3.8,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.5,
+          "kerf_width_mm": 1.3,
+          "recommended": {
+            "cut_speed_mm_per_min": 2500,
+            "arc_voltage_v": 78
+          }
+        },
+        {
+          "thickness_mm": 4,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_mm": 1.5,
+          "pierce_height_mm": 3.8,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.6,
+          "kerf_width_mm": 1.3,
+          "recommended": {
+            "cut_speed_mm_per_min": 1900,
+            "arc_voltage_v": 78
+          }
+        }
+      ],
+      "english": [
+        {
+          "thickness_label": "26 GA",
+          "thickness_gauge": 26,
+          "current_a": 40,
+          "start_method": "pierce",
+          "cut_height_in": 0.06,
+          "pierce_height_in": 0.15,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.0,
+          "kerf_width_in": 0.025,
+          "best_quality": {
+            "cut_speed_in_per_min": 325,
+            "arc_voltage_v": 78
+          }
+        },
+        {
+          "thickness_label": "24 GA",
+          "thickness_gauge": 24,
+          "current_a": 40,
+          "start_method": "pierce",
+          "cut_height_in": 0.06,
+          "pierce_height_in": 0.15,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.0,
+          "kerf_width_in": 0.029,
+          "best_quality": {
+            "cut_speed_in_per_min": 325,
+            "arc_voltage_v": 78
+          }
+        },
+        {
+          "thickness_label": "22 GA",
+          "thickness_gauge": 22,
+          "current_a": 40,
+          "start_method": "pierce",
+          "cut_height_in": 0.06,
+          "pierce_height_in": 0.15,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.1,
+          "kerf_width_in": 0.024,
+          "best_quality": {
+            "cut_speed_in_per_min": 325,
+            "arc_voltage_v": 78
+          }
+        },
+        {
+          "thickness_label": "20 GA",
+          "thickness_gauge": 20,
+          "current_a": 40,
+          "start_method": "pierce",
+          "cut_height_in": 0.06,
+          "pierce_height_in": 0.15,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.1,
+          "kerf_width_in": 0.02,
+          "best_quality": {
+            "cut_speed_in_per_min": 325,
+            "arc_voltage_v": 78
+          }
+        },
+        {
+          "thickness_label": "18 GA",
+          "thickness_gauge": 18,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_in": 0.06,
+          "pierce_height_in": 0.15,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.2,
+          "kerf_width_in": 0.043,
+          "best_quality": {
+            "cut_speed_in_per_min": 325,
+            "arc_voltage_v": 78
+          }
+        },
+        {
+          "thickness_label": "16 GA",
+          "thickness_gauge": 16,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_in": 0.06,
+          "pierce_height_in": 0.15,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.4,
+          "kerf_width_in": 0.046,
+          "best_quality": {
+            "cut_speed_in_per_min": 250,
+            "arc_voltage_v": 78
+          }
+        },
+        {
+          "thickness_label": "14 GA",
+          "thickness_gauge": 14,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_in": 0.06,
+          "pierce_height_in": 0.15,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.4,
+          "kerf_width_in": 0.049,
+          "best_quality": {
+            "cut_speed_in_per_min": 200,
+            "arc_voltage_v": 78
+          }
+        },
+        {
+          "thickness_label": "12 GA",
+          "thickness_gauge": 12,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_in": 0.06,
+          "pierce_height_in": 0.15,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.5,
+          "kerf_width_in": 0.052,
+          "best_quality": {
+            "cut_speed_in_per_min": 120,
+            "arc_voltage_v": 78
+          }
+        },
+        {
+          "thickness_label": "10 GA",
+          "thickness_gauge": 10,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_in": 0.06,
+          "pierce_height_in": 0.15,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.5,
+          "kerf_width_in": 0.051,
+          "best_quality": {
+            "cut_speed_in_per_min": 95,
+            "arc_voltage_v": 78
+          }
+        }
+      ]
+    },
+    {
+      "id": "stainless_steel_finecut_air",
+      "source_page": 10,
+      "material": "Stainless steel",
+      "process": "FineCut",
+      "gas": "Air",
+      "shielding": [
+        "shielded",
+        "unshielded"
+      ],
+      "consumable_set": "finecut",
+      "gas_flow": {
+        "hot_cutflow": {
+          "slpm": 155,
+          "scfh": 330
+        },
+        "cold_postflow": {
+          "slpm": 215,
+          "scfh": 460
+        }
+      },
+      "metric": [
+        {
+          "thickness_mm": 0.5,
+          "current_a": 40,
+          "start_method": "pierce",
+          "cut_height_mm": 0.5,
+          "pierce_height_mm": 2.0,
+          "pierce_height_percent": 400,
+          "pierce_delay_s": 0.0,
+          "kerf_width_mm": 0.6,
+          "recommended": {
+            "cut_speed_mm_per_min": 8250,
+            "arc_voltage_v": 68
+          }
+        },
+        {
+          "thickness_mm": 0.6,
+          "current_a": 40,
+          "start_method": "pierce",
+          "cut_height_mm": 0.5,
+          "pierce_height_mm": 2.0,
+          "pierce_height_percent": 400,
+          "pierce_delay_s": 0.0,
+          "kerf_width_mm": 0.5,
+          "recommended": {
+            "cut_speed_mm_per_min": 8250,
+            "arc_voltage_v": 68
+          }
+        },
+        {
+          "thickness_mm": 0.8,
+          "current_a": 40,
+          "start_method": "pierce",
+          "cut_height_mm": 0.5,
+          "pierce_height_mm": 2.0,
+          "pierce_height_percent": 400,
+          "pierce_delay_s": 0.1,
+          "kerf_width_mm": 0.5,
+          "recommended": {
+            "cut_speed_mm_per_min": 8250,
+            "arc_voltage_v": 68
+          }
+        },
+        {
+          "thickness_mm": 1,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_mm": 0.5,
+          "pierce_height_mm": 2.0,
+          "pierce_height_percent": 400,
+          "pierce_delay_s": 0.2,
+          "kerf_width_mm": 0.6,
+          "recommended": {
+            "cut_speed_mm_per_min": 8250,
+            "arc_voltage_v": 68
+          }
+        },
+        {
+          "thickness_mm": 1.5,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_mm": 0.5,
+          "pierce_height_mm": 2.0,
+          "pierce_height_percent": 400,
+          "pierce_delay_s": 0.4,
+          "kerf_width_mm": 1.0,
+          "recommended": {
+            "cut_speed_mm_per_min": 6150,
+            "arc_voltage_v": 70
+          }
+        },
+        {
+          "thickness_mm": 2,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_mm": 0.5,
+          "pierce_height_mm": 2.0,
+          "pierce_height_percent": 400,
+          "pierce_delay_s": 0.4,
+          "kerf_width_mm": 1.0,
+          "recommended": {
+            "cut_speed_mm_per_min": 4800,
+            "arc_voltage_v": 71
+          }
+        },
+        {
+          "thickness_mm": 3,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_mm": 0.5,
+          "pierce_height_mm": 2.0,
+          "pierce_height_percent": 400,
+          "pierce_delay_s": 0.5,
+          "kerf_width_mm": 1.4,
+          "recommended": {
+            "cut_speed_mm_per_min": 2550,
+            "arc_voltage_v": 80
+          }
+        },
+        {
+          "thickness_mm": 4,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_mm": 0.5,
+          "pierce_height_mm": 2.0,
+          "pierce_height_percent": 400,
+          "pierce_delay_s": 0.6,
+          "kerf_width_mm": 1.5,
+          "recommended": {
+            "cut_speed_mm_per_min": 1050,
+            "arc_voltage_v": 84
+          }
+        }
+      ],
+      "english": [
+        {
+          "thickness_label": "26 GA",
+          "thickness_gauge": 26,
+          "current_a": 40,
+          "start_method": "pierce",
+          "cut_height_in": 0.02,
+          "pierce_height_in": 0.08,
+          "pierce_height_percent": 400,
+          "pierce_delay_s": 0.0,
+          "kerf_width_in": 0.024,
+          "best_quality": {
+            "cut_speed_in_per_min": 325,
+            "arc_voltage_v": 68
+          }
+        },
+        {
+          "thickness_label": "24 GA",
+          "thickness_gauge": 24,
+          "current_a": 40,
+          "start_method": "pierce",
+          "cut_height_in": 0.02,
+          "pierce_height_in": 0.08,
+          "pierce_height_percent": 400,
+          "pierce_delay_s": 0.0,
+          "kerf_width_in": 0.021,
+          "best_quality": {
+            "cut_speed_in_per_min": 325,
+            "arc_voltage_v": 68
+          }
+        },
+        {
+          "thickness_label": "22 GA",
+          "thickness_gauge": 22,
+          "current_a": 40,
+          "start_method": "pierce",
+          "cut_height_in": 0.02,
+          "pierce_height_in": 0.08,
+          "pierce_height_percent": 400,
+          "pierce_delay_s": 0.1,
+          "kerf_width_in": 0.018,
+          "best_quality": {
+            "cut_speed_in_per_min": 325,
+            "arc_voltage_v": 68
+          }
+        },
+        {
+          "thickness_label": "20 GA",
+          "thickness_gauge": 20,
+          "current_a": 40,
+          "start_method": "pierce",
+          "cut_height_in": 0.02,
+          "pierce_height_in": 0.08,
+          "pierce_height_percent": 400,
+          "pierce_delay_s": 0.1,
+          "kerf_width_in": 0.017,
+          "best_quality": {
+            "cut_speed_in_per_min": 325,
+            "arc_voltage_v": 68
+          }
+        },
+        {
+          "thickness_label": "18 GA",
+          "thickness_gauge": 18,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_in": 0.02,
+          "pierce_height_in": 0.08,
+          "pierce_height_percent": 400,
+          "pierce_delay_s": 0.2,
+          "kerf_width_in": 0.036,
+          "best_quality": {
+            "cut_speed_in_per_min": 325,
+            "arc_voltage_v": 68
+          }
+        },
+        {
+          "thickness_label": "16 GA",
+          "thickness_gauge": 16,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_in": 0.02,
+          "pierce_height_in": 0.08,
+          "pierce_height_percent": 400,
+          "pierce_delay_s": 0.4,
+          "kerf_width_in": 0.039,
+          "best_quality": {
+            "cut_speed_in_per_min": 240,
+            "arc_voltage_v": 70
+          }
+        },
+        {
+          "thickness_label": "14 GA",
+          "thickness_gauge": 14,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_in": 0.02,
+          "pierce_height_in": 0.08,
+          "pierce_height_percent": 400,
+          "pierce_delay_s": 0.4,
+          "kerf_width_in": 0.04,
+          "best_quality": {
+            "cut_speed_in_per_min": 200,
+            "arc_voltage_v": 70
+          }
+        },
+        {
+          "thickness_label": "12 GA",
+          "thickness_gauge": 12,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_in": 0.02,
+          "pierce_height_in": 0.08,
+          "pierce_height_percent": 400,
+          "pierce_delay_s": 0.5,
+          "kerf_width_in": 0.049,
+          "best_quality": {
+            "cut_speed_in_per_min": 120,
+            "arc_voltage_v": 80
+          }
+        },
+        {
+          "thickness_label": "10 GA",
+          "thickness_gauge": 10,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_in": 0.02,
+          "pierce_height_in": 0.08,
+          "pierce_height_percent": 400,
+          "pierce_delay_s": 0.6,
+          "kerf_width_in": 0.055,
+          "best_quality": {
+            "cut_speed_in_per_min": 75,
+            "arc_voltage_v": 80
+          }
+        }
+      ]
+    },
+    {
+      "id": "mild_steel_finecut_low_speed_air",
+      "source_page": 11,
+      "material": "Mild steel",
+      "process": "FineCut Low Speed",
+      "gas": "Air",
+      "shielding": [
+        "shielded",
+        "unshielded"
+      ],
+      "consumable_set": "finecut",
+      "gas_flow": {
+        "hot_cutflow": {
+          "slpm": 155,
+          "scfh": 330
+        },
+        "cold_postflow": {
+          "slpm": 215,
+          "scfh": 460
+        }
+      },
+      "footnotes": {
+        "not_dross_free": "These rows are not dross-free cuts."
+      },
+      "metric": [
+        {
+          "thickness_mm": 0.5,
+          "current_a": 30,
+          "start_method": "pierce",
+          "cut_height_mm": 1.5,
+          "pierce_height_mm": 3.8,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.0,
+          "kerf_width_mm": 0.6,
+          "recommended": {
+            "cut_speed_mm_per_min": 3800,
+            "arc_voltage_v": 69
+          }
+        },
+        {
+          "thickness_mm": 0.6,
+          "current_a": 30,
+          "start_method": "pierce",
+          "cut_height_mm": 1.5,
+          "pierce_height_mm": 3.8,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.0,
+          "kerf_width_mm": 0.6,
+          "recommended": {
+            "cut_speed_mm_per_min": 3800,
+            "arc_voltage_v": 68
+          }
+        },
+        {
+          "thickness_mm": 0.8,
+          "current_a": 30,
+          "start_method": "pierce",
+          "cut_height_mm": 1.5,
+          "pierce_height_mm": 3.8,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.1,
+          "kerf_width_mm": 0.6,
+          "recommended": {
+            "cut_speed_mm_per_min": 3800,
+            "arc_voltage_v": 70
+          }
+        },
+        {
+          "thickness_mm": 1,
+          "current_a": 40,
+          "start_method": "pierce",
+          "cut_height_mm": 1.5,
+          "pierce_height_mm": 3.8,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.2,
+          "kerf_width_mm": 0.8,
+          "recommended": {
+            "cut_speed_mm_per_min": 3800,
+            "arc_voltage_v": 72
+          },
+          "footnote_ids": [
+            "not_dross_free"
+          ]
+        },
+        {
+          "thickness_mm": 1.5,
+          "current_a": 40,
+          "start_method": "pierce",
+          "cut_height_mm": 1.5,
+          "pierce_height_mm": 3.8,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.4,
+          "kerf_width_mm": 0.8,
+          "recommended": {
+            "cut_speed_mm_per_min": 3800,
+            "arc_voltage_v": 75
+          },
+          "footnote_ids": [
+            "not_dross_free"
+          ]
+        },
+        {
+          "thickness_mm": 2,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_mm": 1.5,
+          "pierce_height_mm": 3.8,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.4,
+          "kerf_width_mm": 0.7,
+          "recommended": {
+            "cut_speed_mm_per_min": 3700,
+            "arc_voltage_v": 76
+          }
+        },
+        {
+          "thickness_mm": 3,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_mm": 1.5,
+          "pierce_height_mm": 3.8,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.5,
+          "kerf_width_mm": 1.3,
+          "recommended": {
+            "cut_speed_mm_per_min": 2750,
+            "arc_voltage_v": 78
+          }
+        },
+        {
+          "thickness_mm": 4,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_mm": 1.5,
+          "pierce_height_mm": 3.8,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.6,
+          "kerf_width_mm": 1.5,
+          "recommended": {
+            "cut_speed_mm_per_min": 1900,
+            "arc_voltage_v": 78
+          }
+        }
+      ],
+      "english": [
+        {
+          "thickness_label": "26 GA",
+          "thickness_gauge": 26,
+          "current_a": 30,
+          "start_method": "pierce",
+          "cut_height_in": 0.06,
+          "pierce_height_in": 0.15,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.0,
+          "kerf_width_in": 0.026,
+          "best_quality": {
+            "cut_speed_in_per_min": 150,
+            "arc_voltage_v": 70
+          }
+        },
+        {
+          "thickness_label": "24 GA",
+          "thickness_gauge": 24,
+          "current_a": 30,
+          "start_method": "pierce",
+          "cut_height_in": 0.06,
+          "pierce_height_in": 0.15,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.0,
+          "kerf_width_in": 0.024,
+          "best_quality": {
+            "cut_speed_in_per_min": 150,
+            "arc_voltage_v": 68
+          }
+        },
+        {
+          "thickness_label": "22 GA",
+          "thickness_gauge": 22,
+          "current_a": 30,
+          "start_method": "pierce",
+          "cut_height_in": 0.06,
+          "pierce_height_in": 0.15,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.1,
+          "kerf_width_in": 0.025,
+          "best_quality": {
+            "cut_speed_in_per_min": 150,
+            "arc_voltage_v": 70
+          }
+        },
+        {
+          "thickness_label": "20 GA",
+          "thickness_gauge": 20,
+          "current_a": 30,
+          "start_method": "pierce",
+          "cut_height_in": 0.06,
+          "pierce_height_in": 0.15,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.1,
+          "kerf_width_in": 0.025,
+          "best_quality": {
+            "cut_speed_in_per_min": 150,
+            "arc_voltage_v": 71
+          }
+        },
+        {
+          "thickness_label": "18 GA",
+          "thickness_gauge": 18,
+          "current_a": 40,
+          "start_method": "pierce",
+          "cut_height_in": 0.06,
+          "pierce_height_in": 0.15,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.2,
+          "kerf_width_in": 0.031,
+          "best_quality": {
+            "cut_speed_in_per_min": 150,
+            "arc_voltage_v": 73
+          }
+        },
+        {
+          "thickness_label": "16 GA",
+          "thickness_gauge": 16,
+          "current_a": 40,
+          "start_method": "pierce",
+          "cut_height_in": 0.06,
+          "pierce_height_in": 0.15,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.4,
+          "kerf_width_in": 0.029,
+          "best_quality": {
+            "cut_speed_in_per_min": 150,
+            "arc_voltage_v": 75
+          },
+          "footnote_ids": [
+            "not_dross_free"
+          ]
+        },
+        {
+          "thickness_label": "14 GA",
+          "thickness_gauge": 14,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_in": 0.06,
+          "pierce_height_in": 0.15,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.4,
+          "kerf_width_in": 0.027,
+          "best_quality": {
+            "cut_speed_in_per_min": 150,
+            "arc_voltage_v": 76
+          },
+          "footnote_ids": [
+            "not_dross_free"
+          ]
+        },
+        {
+          "thickness_label": "12 GA",
+          "thickness_gauge": 12,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_in": 0.06,
+          "pierce_height_in": 0.15,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.5,
+          "kerf_width_in": 0.052,
+          "best_quality": {
+            "cut_speed_in_per_min": 120,
+            "arc_voltage_v": 78
+          }
+        },
+        {
+          "thickness_label": "10 GA",
+          "thickness_gauge": 10,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_in": 0.06,
+          "pierce_height_in": 0.15,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.5,
+          "kerf_width_in": 0.051,
+          "best_quality": {
+            "cut_speed_in_per_min": 95,
+            "arc_voltage_v": 78
+          }
+        }
+      ]
+    },
+    {
+      "id": "stainless_steel_finecut_low_speed_air",
+      "source_page": 12,
+      "material": "Stainless steel",
+      "process": "FineCut Low Speed",
+      "gas": "Air",
+      "shielding": [
+        "shielded",
+        "unshielded"
+      ],
+      "consumable_set": "finecut",
+      "gas_flow": {
+        "hot_cutflow": {
+          "slpm": 155,
+          "scfh": 330
+        },
+        "cold_postflow": {
+          "slpm": 215,
+          "scfh": 460
+        }
+      },
+      "metric": [
+        {
+          "thickness_mm": 0.5,
+          "current_a": 30,
+          "start_method": "pierce",
+          "cut_height_mm": 0.5,
+          "pierce_height_mm": 2.0,
+          "pierce_height_percent": 400,
+          "pierce_delay_s": 0.0,
+          "kerf_width_mm": 0.7,
+          "recommended": {
+            "cut_speed_mm_per_min": 3800,
+            "arc_voltage_v": 69
+          }
+        },
+        {
+          "thickness_mm": 0.6,
+          "current_a": 30,
+          "start_method": "pierce",
+          "cut_height_mm": 0.5,
+          "pierce_height_mm": 2.0,
+          "pierce_height_percent": 400,
+          "pierce_delay_s": 0.0,
+          "kerf_width_mm": 0.7,
+          "recommended": {
+            "cut_speed_mm_per_min": 3800,
+            "arc_voltage_v": 69
+          }
+        },
+        {
+          "thickness_mm": 0.8,
+          "current_a": 30,
+          "start_method": "pierce",
+          "cut_height_mm": 0.5,
+          "pierce_height_mm": 2.0,
+          "pierce_height_percent": 400,
+          "pierce_delay_s": 0.1,
+          "kerf_width_mm": 0.7,
+          "recommended": {
+            "cut_speed_mm_per_min": 3800,
+            "arc_voltage_v": 69
+          }
+        },
+        {
+          "thickness_mm": 1,
+          "current_a": 40,
+          "start_method": "pierce",
+          "cut_height_mm": 0.5,
+          "pierce_height_mm": 2.0,
+          "pierce_height_percent": 400,
+          "pierce_delay_s": 0.2,
+          "kerf_width_mm": 0.6,
+          "recommended": {
+            "cut_speed_mm_per_min": 3800,
+            "arc_voltage_v": 69
+          }
+        },
+        {
+          "thickness_mm": 1.5,
+          "current_a": 40,
+          "start_method": "pierce",
+          "cut_height_mm": 0.5,
+          "pierce_height_mm": 2.0,
+          "pierce_height_percent": 400,
+          "pierce_delay_s": 0.4,
+          "kerf_width_mm": 0.5,
+          "recommended": {
+            "cut_speed_mm_per_min": 2900,
+            "arc_voltage_v": 69
+          }
+        },
+        {
+          "thickness_mm": 2,
+          "current_a": 40,
+          "start_method": "pierce",
+          "cut_height_mm": 0.5,
+          "pierce_height_mm": 2.0,
+          "pierce_height_percent": 400,
+          "pierce_delay_s": 0.4,
+          "kerf_width_mm": 1.3,
+          "recommended": {
+            "cut_speed_mm_per_min": 2750,
+            "arc_voltage_v": 69
+          }
+        },
+        {
+          "thickness_mm": 3,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_mm": 0.5,
+          "pierce_height_mm": 2.0,
+          "pierce_height_percent": 400,
+          "pierce_delay_s": 0.5,
+          "kerf_width_mm": 1.4,
+          "recommended": {
+            "cut_speed_mm_per_min": 2550,
+            "arc_voltage_v": 80
+          }
+        },
+        {
+          "thickness_mm": 4,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_mm": 0.5,
+          "pierce_height_mm": 2.0,
+          "pierce_height_percent": 400,
+          "pierce_delay_s": 0.6,
+          "kerf_width_mm": 1.5,
+          "recommended": {
+            "cut_speed_mm_per_min": 1050,
+            "arc_voltage_v": 80
+          }
+        }
+      ],
+      "english": [
+        {
+          "thickness_label": "26 GA",
+          "thickness_gauge": 26,
+          "current_a": 30,
+          "start_method": "pierce",
+          "cut_height_in": 0.02,
+          "pierce_height_in": 0.08,
+          "pierce_height_percent": 400,
+          "pierce_delay_s": 0.0,
+          "kerf_width_in": 0.028,
+          "best_quality": {
+            "cut_speed_in_per_min": 150,
+            "arc_voltage_v": 69
+          }
+        },
+        {
+          "thickness_label": "24 GA",
+          "thickness_gauge": 24,
+          "current_a": 30,
+          "start_method": "pierce",
+          "cut_height_in": 0.02,
+          "pierce_height_in": 0.08,
+          "pierce_height_percent": 400,
+          "pierce_delay_s": 0.0,
+          "kerf_width_in": 0.028,
+          "best_quality": {
+            "cut_speed_in_per_min": 150,
+            "arc_voltage_v": 69
+          }
+        },
+        {
+          "thickness_label": "22 GA",
+          "thickness_gauge": 22,
+          "current_a": 30,
+          "start_method": "pierce",
+          "cut_height_in": 0.02,
+          "pierce_height_in": 0.08,
+          "pierce_height_percent": 400,
+          "pierce_delay_s": 0.1,
+          "kerf_width_in": 0.025,
+          "best_quality": {
+            "cut_speed_in_per_min": 150,
+            "arc_voltage_v": 69
+          }
+        },
+        {
+          "thickness_label": "20 GA",
+          "thickness_gauge": 20,
+          "current_a": 30,
+          "start_method": "pierce",
+          "cut_height_in": 0.02,
+          "pierce_height_in": 0.08,
+          "pierce_height_percent": 400,
+          "pierce_delay_s": 0.1,
+          "kerf_width_in": 0.023,
+          "best_quality": {
+            "cut_speed_in_per_min": 150,
+            "arc_voltage_v": 69
+          }
+        },
+        {
+          "thickness_label": "18 GA",
+          "thickness_gauge": 18,
+          "current_a": 40,
+          "start_method": "pierce",
+          "cut_height_in": 0.02,
+          "pierce_height_in": 0.08,
+          "pierce_height_percent": 400,
+          "pierce_delay_s": 0.2,
+          "kerf_width_in": 0.023,
+          "best_quality": {
+            "cut_speed_in_per_min": 145,
+            "arc_voltage_v": 69
+          }
+        },
+        {
+          "thickness_label": "16 GA",
+          "thickness_gauge": 16,
+          "current_a": 40,
+          "start_method": "pierce",
+          "cut_height_in": 0.02,
+          "pierce_height_in": 0.08,
+          "pierce_height_percent": 400,
+          "pierce_delay_s": 0.4,
+          "kerf_width_in": 0.022,
+          "best_quality": {
+            "cut_speed_in_per_min": 115,
+            "arc_voltage_v": 69
+          }
+        },
+        {
+          "thickness_label": "14 GA",
+          "thickness_gauge": 14,
+          "current_a": 40,
+          "start_method": "pierce",
+          "cut_height_in": 0.02,
+          "pierce_height_in": 0.08,
+          "pierce_height_percent": 400,
+          "pierce_delay_s": 0.4,
+          "kerf_width_in": 0.021,
+          "best_quality": {
+            "cut_speed_in_per_min": 110,
+            "arc_voltage_v": 69
+          }
+        },
+        {
+          "thickness_label": "12 GA",
+          "thickness_gauge": 12,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_in": 0.02,
+          "pierce_height_in": 0.08,
+          "pierce_height_percent": 400,
+          "pierce_delay_s": 0.5,
+          "kerf_width_in": 0.049,
+          "best_quality": {
+            "cut_speed_in_per_min": 120,
+            "arc_voltage_v": 80
+          }
+        },
+        {
+          "thickness_label": "10 GA",
+          "thickness_gauge": 10,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_in": 0.02,
+          "pierce_height_in": 0.08,
+          "pierce_height_percent": 400,
+          "pierce_delay_s": 0.6,
+          "kerf_width_in": 0.055,
+          "best_quality": {
+            "cut_speed_in_per_min": 75,
+            "arc_voltage_v": 80
+          }
+        }
+      ]
+    },
+    {
+      "id": "stainless_steel_45a_f5_shielded",
+      "source_page": 13,
+      "material": "Stainless steel",
+      "process": "45 A",
+      "gas": "F5",
+      "shielding": [
+        "shielded"
+      ],
+      "consumable_set": "shielded_45a",
+      "gas_flow": {
+        "hot_cutflow": {
+          "slpm": 149,
+          "scfh": 315
+        },
+        "cold_postflow": {
+          "slpm": 184,
+          "scfh": 390
+        }
+      },
+      "notes": [
+        "Hypertherm specifies F5 for stainless steel only on Powermax systems.",
+        "Hypertherm advises against using F5 below 7 mm or 1/4 inch, or with FineCut consumables."
+      ],
+      "metric": [
+        {
+          "thickness_mm": 8,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_mm": 1.5,
+          "pierce_height_mm": 3.8,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.8,
+          "kerf_width_mm": 2.1,
+          "best_quality": {
+            "cut_speed_mm_per_min": 630,
+            "arc_voltage_v": 150
+          },
+          "production": {
+            "cut_speed_mm_per_min": 860,
+            "arc_voltage_v": 144
+          }
+        },
+        {
+          "thickness_mm": 10,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_mm": 1.5,
+          "pierce_height_mm": 3.8,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.8,
+          "kerf_width_mm": 2.3,
+          "best_quality": {
+            "cut_speed_mm_per_min": 435,
+            "arc_voltage_v": 153
+          },
+          "production": {
+            "cut_speed_mm_per_min": 525,
+            "arc_voltage_v": 147
+          }
+        },
+        {
+          "thickness_mm": 12,
+          "current_a": 45,
+          "start_method": "edge_start",
+          "cut_height_mm": 1.5,
+          "pierce_height_mm": null,
+          "pierce_height_percent": null,
+          "pierce_delay_s": null,
+          "kerf_width_mm": 2.5,
+          "best_quality": {
+            "cut_speed_mm_per_min": 340,
+            "arc_voltage_v": 156
+          },
+          "production": {
+            "cut_speed_mm_per_min": 440,
+            "arc_voltage_v": 150
+          }
+        }
+      ],
+      "english": [
+        {
+          "thickness_label": "1/4",
+          "thickness_in": 0.25,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_in": 0.06,
+          "pierce_height_in": 0.15,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.6,
+          "kerf_width_in": 0.075,
+          "best_quality": {
+            "cut_speed_in_per_min": 32,
+            "arc_voltage_v": 147
+          },
+          "production": {
+            "cut_speed_in_per_min": 47,
+            "arc_voltage_v": 141
+          }
+        },
+        {
+          "thickness_label": "3/8",
+          "thickness_in": 0.375,
+          "current_a": 45,
+          "start_method": "pierce",
+          "cut_height_in": 0.06,
+          "pierce_height_in": 0.15,
+          "pierce_height_percent": 250,
+          "pierce_delay_s": 0.8,
+          "kerf_width_in": 0.088,
+          "best_quality": {
+            "cut_speed_in_per_min": 18,
+            "arc_voltage_v": 152
+          },
+          "production": {
+            "cut_speed_in_per_min": 22,
+            "arc_voltage_v": 146
+          }
+        },
+        {
+          "thickness_label": "1/2",
+          "thickness_in": 0.5,
+          "current_a": 45,
+          "start_method": "edge_start",
+          "cut_height_in": 0.06,
+          "pierce_height_in": null,
+          "pierce_height_percent": null,
+          "pierce_delay_s": null,
+          "kerf_width_in": 0.101,
+          "best_quality": {
+            "cut_speed_in_per_min": 12,
+            "arc_voltage_v": 157
+          },
+          "production": {
+            "cut_speed_in_per_min": 16,
+            "arc_voltage_v": 151
+          }
+        }
+      ]
+    }
+  ]
+}

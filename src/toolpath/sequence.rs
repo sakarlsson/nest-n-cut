@@ -1,6 +1,8 @@
 use std::{cmp::Ordering, rc::Rc};
 
-use geo::{BoundingRect, Intersects, Line, LineString, Polygon, Rect, Relate};
+use geo::{
+    BoundingRect, Distance, Euclidean, Intersects, Line, LineString, Point, Polygon, Rect, Relate,
+};
 
 use super::{
     ARC_TOLERANCE, ContourCut, ContourKind, Footprint, PlasmaSettings, Segment, Start, Toolpath,
@@ -172,18 +174,74 @@ pub(super) fn plan(
         }
         parts.push(part);
     }
+
+    let prerequisites: Vec<_> = parts.iter().map(|part| part.inserts.as_slice()).collect();
+    let graph = Graph::new(footprints);
+    let origin = Point::new(0.0, 0.0);
+    let closest = prerequisites
+        .iter()
+        .enumerate()
+        .filter(|(_, inserts)| inserts.is_empty())
+        .map(|(index, _)| {
+            (
+                index,
+                Euclidean.distance(&origin, &footprints[index].material),
+            )
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(index, _)| index);
+    let route = |first_part| {
+        find_path(
+            &parts,
+            &contours,
+            &graph,
+            &prerequisites,
+            sheet.bounds,
+            settings,
+            first_part,
+        )
+    };
+    // Let another part start if that yields a complete route or fewer high retracts.
+    let best = match route(closest) {
+        Ok(path) if path.high_retract_count == 0 => Ok(path),
+        preferred if closest.is_some() && parts.len() > 1 => match (preferred, route(None)) {
+            (Ok(a), Ok(b)) if b.high_retract_count < a.high_retract_count => Ok(b),
+            (Ok(a), _) => Ok(a),
+            (Err(_), fallback) => fallback,
+        },
+        preferred => preferred,
+    };
+    best.map_err(|index| {
+        let contour = &contours[index];
+        let label = match contour.kind {
+            ContourKind::Hole => "a hole",
+            ContourKind::Outside => "the outside contour",
+        };
+        format!("{} · No complete toolpath found with clearance for {label}. Adjust the layout, lead-in, or XY clearance.", profiles[contour.owner].name)
+    })
+}
+
+fn find_path(
+    parts: &[Part],
+    contours: &[Contour],
+    graph: &Graph,
+    prerequisites: &[&[usize]],
+    stock: Rect,
+    settings: PlasmaSettings,
+    first_part: Option<usize>,
+) -> Result<Toolpath, usize> {
     let attempt = |waypoints| {
         let run = |width| {
             search(
-                &parts,
-                &contours,
-                sheet.bounds,
+                parts,
+                contours,
+                stock,
                 settings,
                 width,
                 waypoints,
-                PartOrder::Any,
+                PartOrder::Any(first_part),
             )
-            .map(|state| materialize(state, &contours, sheet.bounds, settings, waypoints))
+            .map(|state| materialize(state, contours, stock, settings, waypoints))
         };
         let first = run(12);
         if first
@@ -198,39 +256,29 @@ pub(super) fn plan(
             (Err(_), second) => second,
         }
     };
-    let prerequisites: Vec<_> = parts.iter().map(|part| part.inserts.as_slice()).collect();
-    let graph = Graph::new(footprints);
     let guided = |order, width| {
         search(
-            &parts,
-            &contours,
-            sheet.bounds,
+            parts,
+            contours,
+            stock,
             settings,
             width,
             Waypoints::Bounds,
             order,
         )
         .ok()
-        .map(|state| materialize(state, &contours, sheet.bounds, settings, Waypoints::Bounds))
+        .map(|state| materialize(state, contours, stock, settings, Waypoints::Bounds))
     };
-    if let Some(order) = graph.part_order(&prerequisites) {
+    if let Some(order) = graph.part_order(prerequisites, first_part) {
         // Prefer a complete neighbor route with ordinary travel. If the
         // center-distance winner cannot be routed, try other graph orders.
-        if let Some(path) =
-            guided(PartOrder::Fixed(&order), 4).or_else(|| guided(PartOrder::Neighbors(&graph), 12))
+        if let Some(path) = guided(PartOrder::Fixed(&order), 4)
+            .or_else(|| guided(PartOrder::Neighbors(graph, first_part), 12))
         {
             return Ok(path);
         }
     }
-    let best = attempt(Waypoints::Bounds).or_else(|_| attempt(Waypoints::Detailed));
-    best.map_err(|index| {
-        let contour = &contours[index];
-        let label = match contour.kind {
-            ContourKind::Hole => "a hole",
-            ContourKind::Outside => "the outside contour",
-        };
-        format!("{} · No complete toolpath found with clearance for {label}. Adjust the layout, lead-in, or XY clearance.", profiles[contour.owner].name)
-    })
+    attempt(Waypoints::Bounds).or_else(|_| attempt(Waypoints::Detailed))
 }
 
 fn materialize(
@@ -342,9 +390,9 @@ struct State {
 
 #[derive(Clone, Copy)]
 enum PartOrder<'a> {
-    Any,
+    Any(Option<usize>),
     Fixed(&'a [usize]),
-    Neighbors(&'a Graph),
+    Neighbors(&'a Graph, Option<usize>),
 }
 
 impl State {
@@ -373,7 +421,7 @@ impl State {
             if self.done[part.outside]
                 || next_part.is_some_and(|next| next != index)
                 || (self.active.is_none()
-                    && matches!(order, PartOrder::Neighbors(graph)
+                    && matches!(order, PartOrder::Neighbors(graph, _)
                     if previous.is_some_and(|from| !graph.linked(from, index))))
                 || part
                     .inserts
@@ -447,10 +495,14 @@ fn search(
     waypoints: Waypoints,
     order: PartOrder<'_>,
 ) -> Result<State, usize> {
-    let guided = !matches!(order, PartOrder::Any);
+    let guided = !matches!(order, PartOrder::Any(_));
+    let first_part = match order {
+        PartOrder::Any(first) | PartOrder::Neighbors(_, first) => first,
+        PartOrder::Fixed(_) => None,
+    };
     let mut beam = vec![State {
         done: vec![false; contours.len()],
-        active: None,
+        active: first_part,
         step: None,
         score: Score::default(),
         departure_estimate: 0.0,

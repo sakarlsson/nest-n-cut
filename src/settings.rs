@@ -1,5 +1,7 @@
 use std::{
-    env, fs,
+    env,
+    ffi::OsString,
+    fs,
     io::{self, Write},
     path::{Path, PathBuf},
 };
@@ -19,6 +21,10 @@ pub fn preset_path() -> Option<PathBuf> {
     config_path("toolpath-presets.json")
 }
 
+pub fn import_folder_path() -> Option<PathBuf> {
+    config_path("dxf-import-folder.json")
+}
+
 fn config_path(filename: &str) -> Option<PathBuf> {
     env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
@@ -36,6 +42,15 @@ pub fn load(path: &Path) -> io::Result<NestSettings> {
 
 pub fn save(path: &Path, settings: &NestSettings) -> io::Result<()> {
     write_json(path, settings)
+}
+
+pub fn load_import_folder(path: &Path) -> io::Result<Option<PathBuf>> {
+    let folder: Option<OsString> = read_json(path)?;
+    Ok(folder.map(PathBuf::from))
+}
+
+pub fn save_import_folder(path: &Path, folder: &Path) -> io::Result<()> {
+    write_json(path, folder.as_os_str())
 }
 
 pub fn load_presets(path: &Path) -> io::Result<Vec<Preset>> {
