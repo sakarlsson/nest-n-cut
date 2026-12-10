@@ -6,7 +6,7 @@ use geo::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::geometry::{DEFAULT_NOZZLE_DIAMETER, Outline, Profile, XY, rotate, xy};
+use crate::geometry::{DEFAULT_NOZZLE_DIAMETER, Outline, Profile, ProfileContour, XY, rotate, xy};
 
 mod neighbors;
 mod routing;
@@ -220,6 +220,30 @@ struct Footprint {
     bounds: Rect,
 }
 
+struct CutProfile {
+    index: usize,
+    footprint: Footprint,
+    outside: bool,
+    hole_count: usize,
+}
+
+impl CutProfile {
+    fn rings(&self) -> impl Iterator<Item = (ContourKind, &LineString)> {
+        let material = &self.footprint.material;
+        material.interiors()[..self.hole_count]
+            .iter()
+            .map(|ring| (ContourKind::Hole, ring))
+            .chain(
+                self.outside
+                    .then_some((ContourKind::Outside, material.exterior())),
+            )
+    }
+
+    fn all_enabled(&self) -> bool {
+        self.outside && self.hole_count == self.footprint.material.interiors().len()
+    }
+}
+
 #[derive(Default)]
 pub struct SpacingCheck {
     pub affected: BTreeSet<usize>,
@@ -232,41 +256,88 @@ pub fn check_spacing(parts: &[Profile], settings: PlasmaSettings) -> SpacingChec
         return check;
     }
 
-    let mut footprints = Vec::<(usize, Footprint)>::new();
+    let mut footprints = Vec::<CutProfile>::new();
     for (index, part) in parts.iter().enumerate() {
-        let Ok(current) = footprint(part, settings.kerf_width / 2.0) else {
+        if !part.has_enabled_cuts() {
+            continue;
+        }
+        let Ok(current) = footprint(index, part, settings.kerf_width / 2.0) else {
             continue;
         };
-        for (other_index, other) in &footprints {
+        for other in &footprints {
             if let Some(gap) = obstructed_gap(&current, other, settings.xy_clearance) {
-                check.affected.extend([*other_index, index]);
+                check.affected.extend([other.index, index]);
                 check.first_warning.get_or_insert_with(|| {
-                    spacing_message(parts, *other_index, index, gap, settings.xy_clearance)
+                    spacing_message(parts, other.index, index, gap, settings.xy_clearance)
                 });
             }
         }
-        footprints.push((index, current));
+        footprints.push(current);
     }
     check
 }
 
-fn footprint(part: &Profile, offset: f64) -> Result<Footprint, String> {
+fn footprint(index: usize, part: &Profile, offset: f64) -> Result<CutProfile, String> {
     let nominal = part.outline.shape.map_coords(|point| part.transform(point));
-    let material = compensated(nominal, offset)?;
+    let outside = part.cut_enabled(ProfileContour::Outside);
+    let (holes, skipped): (Vec<_>, Vec<_>) = nominal
+        .interiors()
+        .iter()
+        .enumerate()
+        .partition(|(index, _)| part.cut_enabled(ProfileContour::Hole(*index)));
+    let hole_count = holes.len();
+    let holes: Vec<_> = holes.into_iter().map(|(_, ring)| ring.clone()).collect();
+    let mut material = if outside {
+        compensated(Polygon::new(nominal.exterior().clone(), holes), offset)?
+    } else {
+        let mut cut_holes = Vec::with_capacity(hole_count);
+        for ring in holes {
+            if offset == 0.0 {
+                cut_holes.push(ring);
+                continue;
+            }
+            let buffered = Polygon::new(ring, vec![]).buffer(-offset);
+            let [hole] = buffered.0.as_slice() else {
+                return Err("Kerf compensation closes or splits a hole".into());
+            };
+            cut_holes.push(hole.exterior().clone());
+        }
+        Polygon::new(nominal.exterior().clone(), cut_holes)
+    };
+    // Keep the nominal voids for material checks, after the compensated cut holes.
+    if !outside || !skipped.is_empty() {
+        for (_, ring) in skipped {
+            material.interiors_push(ring.clone());
+        }
+        material = material.orient(Direction::Reversed);
+    }
     let bounds = material.bounding_rect().expect("nonempty cut footprint");
-    Ok(Footprint { material, bounds })
+    Ok(CutProfile {
+        index,
+        footprint: Footprint { material, bounds },
+        outside,
+        hole_count,
+    })
 }
 
-fn obstructed_gap(a: &Footprint, b: &Footprint, clearance: f64) -> Option<f64> {
+fn obstructed_gap(a: &CutProfile, b: &CutProfile, clearance: f64) -> Option<f64> {
     let limit = clearance + routing::EPSILON;
     let margin = xy(limit, limit);
-    let nearby = Rect::new(a.bounds.min() - margin, a.bounds.max() + margin);
-    if !nearby.intersects(&b.bounds) {
+    let bounds = a.footprint.bounds;
+    let nearby = Rect::new(bounds.min() - margin, bounds.max() + margin);
+    if !nearby.intersects(&b.footprint.bounds) {
         return None;
     }
-    let gap = Euclidean.distance(&a.material, &b.material);
-    // Whichever outside contour is cut first leaves a loose piece that blocks
-    // the other cut. For a profile inside a hole, the insert must be cut first.
+    let gap = if a.all_enabled() && b.all_enabled() {
+        Euclidean.distance(&a.footprint.material, &b.footprint.material)
+    } else {
+        a.rings()
+            .flat_map(|(_, ring)| {
+                b.rings()
+                    .map(move |(_, other)| Euclidean.distance(ring, other))
+            })
+            .fold(f64::INFINITY, f64::min)
+    };
     (gap <= limit).then_some(gap)
 }
 
@@ -297,21 +368,31 @@ pub fn plan(
         return Err("Add profiles before calculating a toolpath".into());
     }
     let offset = settings.kerf_width / 2.0;
-    let mut footprints: Vec<Footprint> = Vec::with_capacity(parts.len());
+    let mut footprints: Vec<CutProfile> = Vec::with_capacity(parts.len());
     for (index, part) in parts.iter().enumerate() {
+        if !part.has_enabled_cuts() {
+            continue;
+        }
         let current =
-            footprint(part, offset).map_err(|error| format!("{} · {error}", part.name))?;
-        if !sheet.shape.relate(&current.material).is_covers() {
+            footprint(index, part, offset).map_err(|error| format!("{} · {error}", part.name))?;
+        let covered = if current.all_enabled() {
+            sheet.shape.relate(&current.footprint.material).is_covers()
+        } else {
+            current
+                .rings()
+                .all(|(_, ring)| sheet.shape.relate(ring).is_covers())
+        };
+        if !covered {
             return Err(format!(
                 "{} · Place the profile and kerf offset inside the sheet",
                 part.name
             ));
         }
-        for (other_index, other) in footprints.iter().enumerate() {
+        for other in &footprints {
             if let Some(gap) = obstructed_gap(&current, other, settings.xy_clearance) {
                 return Err(spacing_message(
                     parts,
-                    other_index,
+                    other.index,
                     index,
                     gap,
                     settings.xy_clearance,
@@ -319,6 +400,9 @@ pub fn plan(
             }
         }
         footprints.push(current);
+    }
+    if footprints.is_empty() {
+        return Err("Enable at least one contour before calculating a toolpath".into());
     }
 
     sequence::plan(sheet, parts, &footprints, settings)
@@ -364,13 +448,14 @@ struct Start {
 fn contour_starts(
     ring: &LineString,
     sheet: &Polygon,
-    footprints: &[Footprint],
+    footprints: &[CutProfile],
     owner: usize,
     settings: PlasmaSettings,
 ) -> Vec<Start> {
-    let material = &footprints[owner].material;
-    let other_rings: Vec<_> = std::iter::once(material.exterior())
-        .chain(material.interiors())
+    let material = &footprints[owner].footprint.material;
+    let other_rings: Vec<_> = footprints[owner]
+        .rings()
+        .map(|(_, ring)| ring)
         .filter(|candidate| !std::ptr::eq(*candidate, ring))
         .collect();
     let edges: Vec<Line> = ring.lines().collect();
@@ -423,8 +508,12 @@ fn contour_starts(
                 || other_rings.iter().any(|ring| arc.intersects(*ring))
                 || footprints.iter().enumerate().any(|(i, other)| {
                     i != owner
-                        && arc_bounds.intersects(&other.bounds)
-                        && arc.intersects(&other.material)
+                        && arc_bounds.intersects(&other.footprint.bounds)
+                        && if other.outside {
+                            arc.intersects(&other.footprint.material)
+                        } else {
+                            other.rings().any(|(_, ring)| arc.intersects(ring))
+                        }
                 })
                 || !sheet.relate(&arc).is_covers()
             {
@@ -529,6 +618,86 @@ mod tests {
     }
 
     #[test]
+    fn skips_disabled_cuts_before_compensation_and_keeps_original_part_indices() {
+        let mut ignored = Profile::new("Ignored", rectangle(xy(-5.0, -5.0), xy(34.0, 35.0)));
+        ignored.toggle_cut(ProfileContour::Outside);
+        let outer = rectangle(xy(5.0, 5.0), xy(75.0, 75.0));
+        let mut frame = Profile::new(
+            "Frame",
+            Polygon::new(
+                outer.exterior().clone(),
+                vec![
+                    rectangle(xy(16.0, 16.0), xy(17.0, 17.0)).exterior().clone(),
+                    rectangle(xy(40.0, 40.0), xy(60.0, 60.0)).exterior().clone(),
+                ],
+            ),
+        );
+        let stock = sheet(80.0);
+        let settings = PlasmaSettings::default();
+        assert!(plan(&stock, std::slice::from_ref(&frame), settings).is_err());
+        frame.toggle_cut(ProfileContour::Hole(0));
+        let mut parts = [ignored, frame];
+        let path = plan(&stock, &parts, settings).unwrap();
+        assert_eq!(
+            path.cuts
+                .iter()
+                .map(|cut| (cut.part_index, cut.kind))
+                .collect::<Vec<_>>(),
+            [(1, ContourKind::Hole), (1, ContourKind::Outside)]
+        );
+        assert!(path.cuts[0].pierce.x > 40.0);
+
+        parts[1].toggle_cut(ProfileContour::Outside);
+        let path = plan(&sheet(70.0), &parts, settings).unwrap();
+        assert_eq!(path.cuts.len(), 1);
+        assert_eq!(
+            (path.cuts[0].part_index, path.cuts[0].kind),
+            (1, ContourKind::Hole)
+        );
+        assert!(path.traverses.is_empty());
+
+        let next = Profile::new("Next", rectangle(xy(92.0, 15.0), xy(115.0, 40.0)));
+        let other_parts = [parts[0].clone(), parts[1].clone(), next];
+        let path = plan(&sheet(130.0), &other_parts, settings).unwrap();
+        assert_eq!(
+            path.cuts
+                .iter()
+                .map(|cut| (cut.part_index, cut.kind))
+                .collect::<Vec<_>>(),
+            [(1, ContourKind::Hole), (2, ContourKind::Outside)]
+        );
+        assert_eq!(path.traverses.len(), 1);
+
+        parts[1].toggle_cut(ProfileContour::Hole(1));
+        assert!(
+            plan(&stock, &parts, settings)
+                .unwrap_err()
+                .contains("Enable at least one contour")
+        );
+    }
+
+    #[test]
+    fn insert_still_precedes_the_host_outside_when_its_hole_is_disabled() {
+        let outer = rectangle(xy(10.0, 10.0), xy(85.0, 85.0));
+        let hole = rectangle(xy(20.0, 20.0), xy(75.0, 75.0)).exterior().clone();
+        let host = Profile::new("Host", Polygon::new(outer.exterior().clone(), vec![hole]));
+        let island = Profile::new("Island", rectangle(xy(23.0, 23.0), xy(55.0, 55.0)));
+        let mut parts = [host, island];
+        let settings = PlasmaSettings::default();
+        assert!(check_spacing(&parts, settings).first_warning.is_some());
+        parts[0].toggle_cut(ProfileContour::Hole(0));
+        assert!(check_spacing(&parts, settings).first_warning.is_none());
+        let path = plan(&sheet(100.0), &parts, settings).unwrap();
+        assert_eq!(
+            path.cuts
+                .iter()
+                .map(|cut| (cut.part_index, cut.kind))
+                .collect::<Vec<_>>(),
+            [(1, ContourKind::Outside), (0, ContourKind::Outside)]
+        );
+    }
+
+    #[test]
     fn starts_with_the_closest_part_even_when_it_is_between_two_neighbors() {
         let parts = [
             Profile::new("Right", rectangle(xy(75.0, 15.0), xy(95.0, 35.0))),
@@ -594,24 +763,13 @@ mod tests {
         }
         let footprints: Vec<_> = parts
             .iter()
-            .map(|part| {
-                let material = compensated(
-                    part.outline.shape.map_coords(|point| part.transform(point)),
-                    settings.kerf_width / 2.0,
-                )
-                .unwrap();
-                Footprint {
-                    bounds: material.bounding_rect().unwrap(),
-                    material,
-                }
-            })
+            .enumerate()
+            .map(|(index, part)| footprint(index, part, settings.kerf_width / 2.0).unwrap())
             .collect();
         let mut baseline = Vec::new();
         let mut changed_start = false;
         for (owner, footprint) in footprints.iter().enumerate() {
-            for ring in
-                std::iter::once(footprint.material.exterior()).chain(footprint.material.interiors())
-            {
+            for (_, ring) in footprint.rings() {
                 let area = Polygon::new(ring.clone(), vec![]).unsigned_area();
                 let starts = contour_starts(ring, &stock.shape, &footprints, owner, settings);
                 let legacy = &starts[0];

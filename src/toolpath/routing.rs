@@ -1,6 +1,6 @@
 use geo::{
     BooleanOps, BoundingRect, Buffer, Distance, Euclidean, Intersects, Line, LineString,
-    MultiPolygon, Point, Polygon, Rect,
+    MultiPolygon, Point, Polygon, Rect, Relate,
     bool_ops::unary_union,
     line_intersection::{LineIntersection, line_intersection},
 };
@@ -54,6 +54,10 @@ impl LoosePiece {
         let margin = xy(chord_error + EPSILON, chord_error + EPSILON);
         Rect::new(bounds.min() - margin, bounds.max() + margin).intersects(&self.bounds)
             && Euclidean.distance(&self.region, path) <= self.clearance + chord_error + EPSILON
+    }
+
+    pub fn encloses(&self, contour: &LineString) -> bool {
+        self.region.relate(contour).is_covers()
     }
 
     fn blocks(&self, line: Line, bounds: Rect) -> bool {

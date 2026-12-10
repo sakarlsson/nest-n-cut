@@ -26,6 +26,17 @@ make install
 
 Open **Nest & Cut** from GNOME Activities. The executable installs to `~/.local/bin`. The launcher and icon install under `$XDG_DATA_HOME` or `~/.local/share`. Run `make install` again to update the installed copy. Use `make build` to build the release version in the checkout.
 
+### SpaceMouse Compact on Linux
+
+With Nest & Cut focused, twist the cap to orbit around the sheet and tilt it forward or back to change the viewing angle. If the desktop account cannot open the controller, install the device-specific udev rule from the repository root:
+
+```sh
+sudo install -m 0644 assets/60-nest-n-cut-spacemouse.rules /etc/udev/rules.d/
+sudo udevadm control --reload-rules
+```
+
+Reconnect the controller to apply the rule.
+
 ## Arrange profiles
 
 - Use **Import DXF** or drop files into the app. Each new study starts with a 300 × 200 mm sheet.
@@ -40,6 +51,8 @@ Open **Nest & Cut** from GNOME Activities. The executable installs to `~/.local/
 The importer reads closed planar outlines made from lines, arcs, circles, ellipses, or 2D polylines, including bulge arcs. The workspace uses millimetres and treats unitless DXFs as millimetres. Convert splines to polylines and explode block inserts before import.
 
 After placing or nesting profiles, open **Toolpath** in the ribbon, choose a **Material** and **Thickness**, and click **Calculate toolpath**. The bundled Hypertherm Powermax45 Duramax charts supply best-quality metric settings for pierce starts. The panel shows the current and consumables for the selected row. Settings are grouped under **Cut**, **Lead-in**, **Piercing**, and **Travel**. The planner finishes each part’s holes and outside contour as a group. It routes ordinary travel around already cut parts and hole slugs using **XY clearance** and lifts to **Travel retract**. Orbit view shows the lift, travel, and descent. Moves that need **High retract** are shown in pink. **Save as preset** adds the current settings to the shared catalog. Study settings and previews are held in memory. G-code export is deferred.
+
+In the Toolpath Planner, choose **Toggle cuts** and click a hole or an outside edge to include or exclude the whole contour. Excluded contours are red. Press **Esc** to return to profile selection.
 
 ## SolidCraft import endpoint
 

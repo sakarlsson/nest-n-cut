@@ -41,6 +41,8 @@ pub struct App {
     import_folder_path: Option<PathBuf>,
     last_import_folder: Option<PathBuf>,
     toolpath_panel: ToolpathPanel,
+    #[cfg(target_os = "linux")]
+    spacemouse: Option<crate::spacemouse::SpaceMouse>,
 }
 
 impl App {
@@ -83,6 +85,8 @@ impl App {
             import_folder_path,
             last_import_folder,
             toolpath_panel: ToolpathPanel::new(),
+            #[cfg(target_os = "linux")]
+            spacemouse: crate::spacemouse::SpaceMouse::start(ctx.clone()),
         };
         app.import_files(paths);
         if let Some(directory) = inbox
@@ -357,6 +361,9 @@ impl App {
                 }
             });
         });
+        if !self.toolpath_panel.open && study.view.tool == Tool::CutContours {
+            study.view.set_tool(Tool::Select);
+        }
         if import {
             self.pick_files();
         }
@@ -560,6 +567,15 @@ impl App {
                     .inner_margin(Margin::symmetric(10, 6)),
             )
             .show(ctx, |ui| self.ribbon(ui));
+
+        #[cfg(target_os = "linux")]
+        if let Some(spacemouse) = &self.spacemouse {
+            let (yaw, pitch) = spacemouse.take_rotation();
+            let view = &mut self.studies[self.active].view;
+            if ctx.input(|input| input.focused) && !view.moving_parts() {
+                view.orbit_by(yaw, pitch);
+            }
+        }
 
         let mut pointer = None;
         egui::TopBottomPanel::bottom("status")
@@ -1290,6 +1306,8 @@ mod tests {
             import_folder_path: None,
             last_import_folder: None,
             toolpath_panel: ToolpathPanel::default(),
+            #[cfg(target_os = "linux")]
+            spacemouse: None,
         }
     }
 
@@ -1603,8 +1621,11 @@ mod tests {
             assert!(std::time::Instant::now() < deadline, "{}", study.status);
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
+        click_label(&mut app, "Toggle cuts");
+        assert!(app.studies[0].view.tool == Tool::CutContours);
         click_label(&mut app, "Close");
         assert!(!app.toolpath_panel.open);
+        assert!(app.studies[0].view.tool == Tool::Select);
         click_label(&mut app, "Toolpath");
         click_label(&mut app, "×");
         assert!(!app.toolpath_panel.open);

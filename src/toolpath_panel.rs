@@ -8,7 +8,7 @@ use crate::{
     settings,
     study::{PlasmaPreset, Study},
     toolpath::{ContourKind, PlasmaSettings, Preset},
-    viewport::{CUT, HIGH_RETRACT, LEAD_IN, MUTED, SPACING_WARNING, TRAVEL},
+    viewport::{CUT, HIGH_RETRACT, LEAD_IN, MUTED, SPACING_WARNING, TRAVEL, Tool},
 };
 
 mod help;
@@ -75,6 +75,8 @@ impl ToolpathPanel {
                 let busy = study.planning_toolpath();
                 let disabled_help = if study.parts.is_empty() {
                     Some("Import profiles before calculating a toolpath")
+                } else if !study.parts.iter().any(|part| part.has_enabled_cuts()) {
+                    Some("Enable at least one contour before calculating a toolpath")
                 } else if study.selecting_plasma_thickness() {
                     Some("Select a thickness for the chosen material")
                 } else {
@@ -97,6 +99,9 @@ impl ToolpathPanel {
             },
         );
         self.open &= !(header_close || footer_close);
+        if !self.open && study.view.tool == Tool::CutContours {
+            study.view.set_tool(Tool::Select);
+        }
         if calculate {
             study.start_toolpath(ctx);
         }
@@ -104,7 +109,26 @@ impl ToolpathPanel {
 
     fn contents(&mut self, ui: &mut Ui, study: &mut Study) {
         let original = study.plasma;
-        task_study_name(ui, &study.name);
+        ui.horizontal(|ui| {
+            let selecting = study.view.tool == Tool::CutContours;
+            if ui
+                .add_enabled(
+                    !study.parts.is_empty() && study.nesting.is_none(),
+                    egui::Button::selectable(selecting, "Toggle cuts"),
+                )
+                .on_hover_text("Click a hole or an outside edge to toggle its cut. Disabled contours are red. Press Esc to return to Select.")
+                .clicked()
+            {
+                if selecting {
+                    study.view.set_tool(Tool::Select);
+                    study.status = "Select profiles".into();
+                } else {
+                    study.view.set_tool(Tool::CutContours);
+                    study.status = "Click a hole or outside edge to toggle its cut".into();
+                }
+            }
+            task_study_name(ui, &study.name);
+        });
         task_inputs(ui, |ui| {
             self.chart_controls(ui, study);
             self.preset_controls(ui, study);

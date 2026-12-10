@@ -12,7 +12,7 @@ struct Neighbor {
     length: f64,
 }
 
-fn graph(footprints: &[Footprint]) -> Vec<Vec<Neighbor>> {
+fn graph(footprints: &[&Footprint]) -> Vec<Vec<Neighbor>> {
     let centers: Vec<_> = footprints.iter().map(|part| part.bounds.center()).collect();
     let mut candidates = Vec::new();
     for (a, &from) in centers.iter().enumerate() {
@@ -60,8 +60,8 @@ fn graph(footprints: &[Footprint]) -> Vec<Vec<Neighbor>> {
 pub(super) struct Graph(Vec<Vec<Neighbor>>);
 
 impl Graph {
-    pub fn new(footprints: &[Footprint]) -> Self {
-        Self(graph(footprints))
+    pub fn new<'a>(footprints: impl IntoIterator<Item = &'a Footprint>) -> Self {
+        Self(graph(&footprints.into_iter().collect::<Vec<_>>()))
     }
 
     pub fn linked(&self, a: usize, b: usize) -> bool {
@@ -181,14 +181,15 @@ mod tests {
 
     #[test]
     fn rejects_links_through_other_parts_and_crossing_links() {
-        let row = graph(&parts(&[(0.0, 0.0), (10.0, 0.0), (20.0, 0.0)]));
+        let row = Graph::new(&parts(&[(0.0, 0.0), (10.0, 0.0), (20.0, 0.0)])).0;
         assert_eq!(row[0].iter().map(|edge| edge.part).collect::<Vec<_>>(), [1]);
-        let square = graph(&parts(&[
+        let square = Graph::new(&parts(&[
             (0.0, 0.0),
             (10.0, 10.0),
             (0.0, 10.0),
             (10.0, 0.0),
-        ]));
+        ]))
+        .0;
         assert!(square[0].iter().any(|edge| edge.part == 1));
         assert!(!square[2].iter().any(|edge| edge.part == 3));
     }

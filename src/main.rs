@@ -6,6 +6,8 @@ mod import;
 mod inbox;
 mod nesting;
 mod settings;
+#[cfg(target_os = "linux")]
+mod spacemouse;
 mod study;
 mod toolpath;
 mod toolpath_panel;

@@ -1,12 +1,10 @@
 use std::{cmp::Ordering, rc::Rc};
 
-use geo::{
-    BoundingRect, Distance, Euclidean, Intersects, Line, LineString, Point, Polygon, Rect, Relate,
-};
+use geo::{BoundingRect, Distance, Euclidean, Intersects, Line, LineString, Point, Polygon, Rect};
 
 use super::{
-    ARC_TOLERANCE, ContourCut, ContourKind, Footprint, PlasmaSettings, Segment, Start, Toolpath,
-    TravelMode, Traverse, contour_starts, distance,
+    ARC_TOLERANCE, ContourCut, ContourKind, CutProfile, Footprint, PlasmaSettings, Segment, Start,
+    Toolpath, TravelMode, Traverse, contour_starts, distance,
     neighbors::Graph,
     routing::{LoosePiece, Router, Waypoints},
 };
@@ -14,6 +12,7 @@ use crate::geometry::{Outline, Profile, XY, xy};
 
 struct Contour {
     owner: usize,
+    part_index: usize,
     kind: ContourKind,
     hole_index: Option<usize>,
     ring: LineString,
@@ -42,7 +41,7 @@ impl Contour {
             .map(|to| Segment::Line { to })
             .collect();
         ContourCut {
-            part_index: self.owner,
+            part_index: self.part_index,
             kind: self.kind,
             pierce: start.pierce,
             lead_in: start.lead_in,
@@ -55,8 +54,17 @@ impl Contour {
 struct Part {
     holes: Vec<usize>,
     inner: Option<InnerGraph>,
-    outside: usize,
+    outside: Option<usize>,
     inserts: Vec<usize>,
+}
+
+impl Part {
+    fn complete(&self, done: &[bool]) -> bool {
+        self.outside.map_or_else(
+            || self.holes.iter().all(|&hole| done[hole]),
+            |outside| done[outside],
+        )
+    }
 }
 
 struct InnerGraph {
@@ -65,7 +73,7 @@ struct InnerGraph {
 }
 
 impl InnerGraph {
-    fn new(holes: &[usize], outside: &Contour, contours: &[Contour]) -> Self {
+    fn new(holes: &[usize], outside: Option<&Contour>, contours: &[Contour]) -> Self {
         let footprints: Vec<_> = holes
             .iter()
             .map(|&index| {
@@ -81,7 +89,7 @@ impl InnerGraph {
             .enumerate()
             .map(|(hole, footprint)| {
                 outside
-                    .starts
+                    .map_or(&[][..], |cut| cut.starts.as_slice())
                     .iter()
                     .map(|start| {
                         let link = Line::new(footprint.bounds.center(), start.pierce);
@@ -112,20 +120,14 @@ impl InnerGraph {
 pub(super) fn plan(
     sheet: &Outline,
     profiles: &[Profile],
-    footprints: &[Footprint],
+    footprints: &[CutProfile],
     settings: PlasmaSettings,
 ) -> Result<Toolpath, String> {
-    let mut parts = Vec::with_capacity(profiles.len());
+    let mut parts = Vec::with_capacity(footprints.len());
     let mut contours = Vec::new();
     for (owner, footprint) in footprints.iter().enumerate() {
         let mut part = Part::default();
-        let material = &footprint.material;
-        let rings = material
-            .interiors()
-            .iter()
-            .map(|ring| (ContourKind::Hole, ring))
-            .chain(std::iter::once((ContourKind::Outside, material.exterior())));
-        for (kind, ring) in rings {
+        for (kind, ring) in footprint.rings() {
             let starts = contour_starts(ring, &sheet.shape, footprints, owner, settings);
             if starts.is_empty() {
                 let label = match kind {
@@ -134,7 +136,7 @@ pub(super) fn plan(
                 };
                 return Err(format!(
                     "{} · No room for the lead-in on {label}. Try a smaller radius or angle, or adjust the layout.",
-                    profiles[owner].name
+                    profiles[footprint.index].name
                 ));
             }
             let region = Polygon::new(ring.clone(), vec![]);
@@ -142,21 +144,12 @@ pub(super) fn plan(
             let index = contours.len();
             let hole_index = (kind == ContourKind::Hole).then_some(part.holes.len());
             match kind {
-                ContourKind::Hole => {
-                    part.holes.push(index);
-                    for (other, footprint) in footprints.iter().enumerate() {
-                        if other != owner
-                            && bounds.intersects(&footprint.bounds)
-                            && region.relate(footprint.material.exterior()).is_covers()
-                        {
-                            part.inserts.push(other);
-                        }
-                    }
-                }
-                ContourKind::Outside => part.outside = index,
+                ContourKind::Hole => part.holes.push(index),
+                ContourKind::Outside => part.outside = Some(index),
             }
             contours.push(Contour {
                 owner,
+                part_index: footprint.index,
                 kind,
                 hole_index,
                 ring: ring.clone(),
@@ -168,15 +161,33 @@ pub(super) fn plan(
         if !part.holes.is_empty() {
             part.inner = Some(InnerGraph::new(
                 &part.holes,
-                &contours[part.outside],
+                part.outside.map(|index| &contours[index]),
                 &contours,
             ));
         }
         parts.push(part);
     }
 
+    // Any enabled closed cut can release material containing an insert,
+    // including an outside contour whose hole was disabled.
+    for (owner, part) in parts.iter_mut().enumerate() {
+        let releases = part.holes.iter().copied().chain(part.outside);
+        for index in releases {
+            let contour = &contours[index];
+            for other in &contours {
+                if other.owner != owner
+                    && !part.inserts.contains(&other.owner)
+                    && contour.bounds.intersects(&other.bounds)
+                    && contour.loose.encloses(&other.ring)
+                {
+                    part.inserts.push(other.owner);
+                }
+            }
+        }
+    }
+
     let prerequisites: Vec<_> = parts.iter().map(|part| part.inserts.as_slice()).collect();
-    let graph = Graph::new(footprints);
+    let graph = Graph::new(footprints.iter().map(|part| &part.footprint));
     let origin = Point::new(0.0, 0.0);
     let closest = prerequisites
         .iter()
@@ -185,7 +196,7 @@ pub(super) fn plan(
         .map(|(index, _)| {
             (
                 index,
-                Euclidean.distance(&origin, &footprints[index].material),
+                Euclidean.distance(&origin, &footprints[index].footprint.material),
             )
         })
         .min_by(|a, b| a.1.total_cmp(&b.1))
@@ -217,7 +228,7 @@ pub(super) fn plan(
             ContourKind::Hole => "a hole",
             ContourKind::Outside => "the outside contour",
         };
-        format!("{} · No complete toolpath found with clearance for {label}. Adjust the layout, lead-in, or XY clearance.", profiles[contour.owner].name)
+        format!("{} · No complete toolpath found with clearance for {label}. Adjust the layout, lead-in, or XY clearance.", profiles[contour.part_index].name)
     })
 }
 
@@ -414,11 +425,11 @@ impl State {
             PartOrder::Fixed(order) => order
                 .iter()
                 .copied()
-                .find(|&index| !self.done[parts[index].outside]),
+                .find(|&index| !parts[index].complete(&self.done)),
             _ => None,
         });
         for (index, part) in parts.iter().enumerate() {
-            if self.done[part.outside]
+            if part.complete(&self.done)
                 || next_part.is_some_and(|next| next != index)
                 || (self.active.is_none()
                     && matches!(order, PartOrder::Neighbors(graph, _)
@@ -426,7 +437,7 @@ impl State {
                 || part
                     .inserts
                     .iter()
-                    .any(|&insert| !self.done[parts[insert].outside])
+                    .any(|&insert| !parts[insert].complete(&self.done))
             {
                 continue;
             }
@@ -434,7 +445,7 @@ impl State {
             let before = eligible.len();
             eligible.extend(waiting);
             if eligible.len() == before {
-                eligible.push(part.outside);
+                eligible.extend(part.outside);
             }
         }
         eligible
@@ -450,9 +461,10 @@ impl State {
         let contour = &contours[index];
         let mut done = self.done.clone();
         done[index] = true;
+        let active = (!parts[contour.owner].complete(&done)).then_some(contour.owner);
         Self {
             done,
-            active: contour.hole_index.map(|_| contour.owner),
+            active,
             step: None,
             score: Score::default(),
             departure_estimate: 0.0,
@@ -537,29 +549,33 @@ fn search(
                 } else {
                     Vec::new()
                 };
-                let terminal = contour.hole_index.is_some() && successors == [part.outside];
+                let terminal = part
+                    .outside
+                    .filter(|&outside| contour.hole_index.is_some() && successors == [outside]);
                 if let (Some(hole), Some(inner)) = (contour.hole_index, &part.inner)
-                    && !terminal
+                    && terminal.is_none()
                     && successors.iter().any(|&next| {
-                        contours[next]
-                            .hole_index
-                            .is_some_and(|next| inner.neighbors.linked(hole, next))
+                        contours[next].owner == contour.owner
+                            && contours[next]
+                                .hole_index
+                                .is_some_and(|next| inner.neighbors.linked(hole, next))
                     })
                 {
                     successors.retain(|&next| {
-                        contours[next]
-                            .hole_index
-                            .is_some_and(|next| inner.neighbors.linked(hole, next))
+                        contours[next].owner == contour.owner
+                            && contours[next]
+                                .hole_index
+                                .is_some_and(|next| inner.neighbors.linked(hole, next))
                     });
                 }
                 let mut terminal_pierces = Vec::new();
-                if terminal {
-                    let outside = &contours[part.outside];
+                if let Some(outside_index) = terminal {
+                    let outside = &contours[outside_index];
                     let inner = part.inner.as_ref().unwrap();
                     let links = &inner.outside_links[contour.hole_index.unwrap()];
                     let has_link = links.iter().any(|&linked| linked);
                     let onward = if guided {
-                        state.eligible_after(part.outside, contours, parts, order)
+                        state.eligible_after(outside_index, contours, parts, order)
                     } else {
                         Vec::new()
                     };
@@ -568,7 +584,8 @@ fn search(
                             let bias = onward
                                 .iter()
                                 .map(|&next| {
-                                    let target = &contours[parts[contours[next].owner].outside];
+                                    let target = &contours
+                                        [parts[contours[next].owner].outside.unwrap_or(next)];
                                     estimate_departure(outside, start, target.bounds)
                                 })
                                 .reduce(f64::min)
@@ -586,7 +603,7 @@ fn search(
                 for (start, candidate) in contour.starts.iter().enumerate() {
                     // Closing any contour returns to its entry. Budget for
                     // departure before pruning alternative entry points.
-                    let estimate = if terminal {
+                    let estimate = if terminal.is_some() {
                         let exit = candidate.lead_in.end();
                         let outward = contour.outward(candidate);
                         terminal_pierces
@@ -600,7 +617,7 @@ fn search(
                             .iter()
                             .map(|&next| {
                                 let target = if contour.kind == ContourKind::Outside && guided {
-                                    parts[contours[next].owner].outside
+                                    parts[contours[next].owner].outside.unwrap_or(next)
                                 } else {
                                     next
                                 };
@@ -727,11 +744,12 @@ fn search(
             }
             let index = next.partition_point(|state| !state.rank().compare(rank).is_gt());
             if index < width {
+                let active = (!parts[contour.owner].complete(&done)).then_some(contour.owner);
                 next.insert(
                     index,
                     State {
                         done,
-                        active: (contour.kind == ContourKind::Hole).then_some(contour.owner),
+                        active,
                         step: Some(Rc::new(Step {
                             contour: choice.contour,
                             start: choice.start,

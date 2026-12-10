@@ -1,8 +1,9 @@
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 
 use geo::{
     Area, BoundingRect, Coord, Intersects, LineString, MapCoords, Point, Polygon, Rect, Triangle,
     TriangulateEarcut, Validation,
+    coordinate_position::{CoordPos, coord_pos_relative_to_ring},
 };
 
 pub type XY = Coord<f64>;
@@ -44,6 +45,22 @@ impl Outline {
             shape,
         }
     }
+
+    pub fn contours(&self) -> impl Iterator<Item = (ProfileContour, &LineString)> {
+        std::iter::once((ProfileContour::Outside, self.shape.exterior())).chain(
+            self.shape
+                .interiors()
+                .iter()
+                .enumerate()
+                .map(|(index, ring)| (ProfileContour::Hole(index), ring)),
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ProfileContour {
+    Outside,
+    Hole(usize),
 }
 
 #[derive(Clone, Debug)]
@@ -52,6 +69,7 @@ pub struct Profile {
     pub outline: Arc<Outline>,
     pub position: XY,
     pub angle: f64,
+    disabled_cuts: BTreeSet<ProfileContour>,
 }
 
 impl Profile {
@@ -62,6 +80,7 @@ impl Profile {
             outline: Arc::new(Outline::new(shape.map_coords(|point| point - center))),
             position: center,
             angle: 0.0,
+            disabled_cuts: BTreeSet::new(),
         }
     }
 
@@ -72,6 +91,32 @@ impl Profile {
     pub fn hit(&self, point: XY) -> bool {
         let local = rotate(point - self.position, -self.angle);
         self.outline.shape.intersects(&Point::from(local))
+    }
+
+    pub fn hole_at(&self, point: XY) -> Option<usize> {
+        let local = rotate(point - self.position, -self.angle);
+        self.outline
+            .shape
+            .interiors()
+            .iter()
+            .position(|ring| coord_pos_relative_to_ring(local, ring) != CoordPos::Outside)
+    }
+
+    pub fn cut_enabled(&self, contour: ProfileContour) -> bool {
+        !self.disabled_cuts.contains(&contour)
+    }
+
+    pub fn has_enabled_cuts(&self) -> bool {
+        self.disabled_cuts.len() < 1 + self.outline.shape.interiors().len()
+    }
+
+    pub fn toggle_cut(&mut self, contour: ProfileContour) -> bool {
+        if self.disabled_cuts.remove(&contour) {
+            true
+        } else {
+            self.disabled_cuts.insert(contour);
+            false
+        }
     }
 
     pub fn bounds(&self) -> Rect {

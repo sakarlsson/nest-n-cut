@@ -1,0 +1,2 @@
+# Give the active desktop user access to the SpaceMouse Compact HID interface.
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="256f", ATTRS{idProduct}=="c635", TAG+="uaccess"
