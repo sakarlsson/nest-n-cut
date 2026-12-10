@@ -28,6 +28,16 @@ const MAJOR: Color32 = Color32::from_rgb(53, 69, 89);
 const STOCK: Color32 = Color32::from_rgb(113, 145, 178);
 const PART: Color32 = Color32::from_rgb(186, 212, 232);
 const NEAR_DEPTH: f64 = 0.05;
+const MAX_TILT: f64 = FRAC_PI_2 - 0.14;
+
+#[derive(Default)]
+pub(crate) struct ViewMotion {
+    pub pan: XY,
+    pub log_zoom: f64,
+    pub yaw: f64,
+    pub pitch: f64,
+    pub side_tilt: f64,
+}
 
 #[derive(Default, PartialEq, Eq, Clone, Copy)]
 pub enum Tool {
@@ -63,6 +73,7 @@ pub struct View {
     scale: f64,
     yaw: f64,
     pitch: f64,
+    side_tilt: f64,
 }
 
 impl Default for View {
@@ -78,6 +89,7 @@ impl Default for View {
             scale: 1.0,
             yaw: 0.0,
             pitch: 0.0,
+            side_tilt: 0.0,
         }
     }
 }
@@ -104,61 +116,101 @@ impl View {
         self.orbit = orbit;
         self.yaw = if orbit { 34.0 } else { 0.0 };
         self.pitch = if orbit { 0.72 } else { 0.0 };
+        self.side_tilt = 0.0;
         if orbit && self.tool != Tool::CutContours {
             self.set_tool(Tool::Select);
         }
     }
 
-    pub fn orbit_by(&mut self, yaw_degrees: f64, pitch_radians: f64) {
+    fn orbit_by(&mut self, yaw_degrees: f64, pitch_radians: f64, side_radians: f64) {
         if !matches!(self.tool, Tool::Select | Tool::CutContours)
-            || (yaw_degrees == 0.0 && pitch_radians == 0.0)
+            || (yaw_degrees == 0.0 && pitch_radians == 0.0 && side_radians == 0.0)
         {
             return;
         }
         self.orbit = true;
         self.yaw = (self.yaw + yaw_degrees).rem_euclid(360.0);
-        self.pitch = (self.pitch + pitch_radians).clamp(-FRAC_PI_2 + 0.14, FRAC_PI_2 - 0.14);
+        self.pitch += pitch_radians;
+        self.side_tilt += side_radians;
+        // Keep the sheet far enough from edge-on for planar picking.
+        let tilt_limit = (MAX_TILT / self.pitch.hypot(self.side_tilt)).min(1.0);
+        self.pitch *= tilt_limit;
+        self.side_tilt *= tilt_limit;
     }
 
-    fn project_delta(&self, point: XY, z: f64) -> XY {
+    fn navigate(&mut self, rect: Rect, motion: ViewMotion) {
+        if !matches!(self.tool, Tool::Select | Tool::CutContours) || self.moving_parts() {
+            return;
+        }
+        self.orbit_by(motion.yaw, motion.pitch, motion.side_tilt);
+        if motion.log_zoom != 0.0 {
+            self.scale = (self.scale * motion.log_zoom.exp()).clamp(1e-8, 2000.0);
+        }
+        if motion.pan != ORIGIN {
+            let camera = self.camera(rect);
+            let pan = vec2(motion.pan.x as f32, motion.pan.y as f32);
+            if let Some(point) = camera.world(camera.center + pan) {
+                self.target = self.target - (point - camera.target);
+            }
+        }
+    }
+
+    // Apply yaw around the sheet normal, then the forward and sideways tilts.
+    fn project_delta(&self, point: XY, z: f64) -> (XY, f64) {
         let rotated = rotate(point, self.yaw);
-        xy(
-            rotated.x,
-            rotated.y * self.pitch.cos() + z * self.pitch.sin(),
-        )
+        let (sin_pitch, cos_pitch) = self.pitch.sin_cos();
+        let (sin_side, cos_side) = self.side_tilt.sin_cos();
+        let forward = rotated.y * sin_pitch - z * cos_pitch;
+        let image = xy(
+            rotated.x * cos_side - forward * sin_side,
+            rotated.y * cos_pitch + z * sin_pitch,
+        );
+        (image, rotated.x * sin_side + forward * cos_side)
     }
 
     fn camera(&self, rect: Rect) -> Camera {
-        let (sin, cos) = self.pitch.sin_cos();
+        let (image_x, depth_x) = self.project_delta(xy(1.0, 0.0), 0.0);
+        let (image_y, depth_y) = self.project_delta(xy(0.0, 1.0), 0.0);
+        let (height_image, height_depth) = self.project_delta(ORIGIN, 1.0);
+        let width = f64::from(rect.width());
+        let height = f64::from(rect.height());
         // Keep the plane's horizon beyond the viewport, including at a steep tilt.
-        let focal = (0.9 * f64::from(rect.width().max(rect.height())))
-            .max(0.85 * f64::from(rect.height()) * (sin / cos).abs())
+        let focal = (0.9 * width.max(height))
+            .max(
+                0.85 * (width * height_image.x.abs() + height * height_image.y.abs())
+                    / -height_depth,
+            )
             .max(1.0);
         Camera {
             center: rect.center(),
             target: self.target,
             scale: self.scale,
-            yaw: self.yaw,
-            cos_pitch: cos,
-            sin_pitch: sin,
-            depth_slope: sin / focal,
-            height_slope: if self.orbit { cos / focal } else { 0.0 },
+            image_x,
+            image_y,
+            depth_slope: xy(depth_x, depth_y) / focal,
+            height_image,
+            height_slope: if self.orbit {
+                height_depth / focal
+            } else {
+                0.0
+            },
         }
     }
 
     fn fit_bounds(&mut self, study_bounds: geo::Rect, rect: Rect) {
         self.target = study_bounds.center();
-        let camera = self.camera(rect);
+        let mut camera = self.camera(rect);
+        camera.scale = 1.0;
         let half_width = 0.5 * f64::from((rect.width() - 150.0).max(100.0));
         let half_height = 0.5 * f64::from((rect.height() - 136.0).max(100.0));
         let mut scale: f64 = 2000.0;
         for point in corners(study_bounds) {
-            let rotated = rotate(point - self.target, self.yaw);
-            let slope = rotated.y * camera.depth_slope;
+            let projected = camera.project(point);
+            let slope = projected.depth - 1.0;
             // Each screen coordinate must satisfy |scale * coordinate| <= limit * depth.
             for (coordinate, limit) in [
-                (rotated.x, half_width),
-                (rotated.y * camera.cos_pitch, half_height),
+                (projected.image.x, half_width),
+                (projected.image.y, half_height),
             ] {
                 let bound = coordinate.abs() - limit * slope;
                 if bound > 0.0 {
@@ -178,10 +230,10 @@ struct Camera {
     center: Pos2,
     target: XY,
     scale: f64,
-    yaw: f64,
-    cos_pitch: f64,
-    sin_pitch: f64,
-    depth_slope: f64,
+    image_x: XY,
+    image_y: XY,
+    depth_slope: XY,
+    height_image: XY,
     height_slope: f64,
 }
 
@@ -220,12 +272,16 @@ impl Camera {
     }
 
     fn project_at(&self, point: XY, height: f64) -> Projected {
-        let point = rotate(point - self.target, self.yaw) * self.scale;
+        let point = (point - self.target) * self.scale;
         let height = height * self.scale;
         Projected {
-            image: xy(point.x, point.y * self.cos_pitch + height * self.sin_pitch),
-            depth: 1.0 + point.y * self.depth_slope - height * self.height_slope,
+            image: self.image_x * point.x + self.image_y * point.y + self.height_image * height,
+            depth: self.planar_depth(point) + height * self.height_slope,
         }
+    }
+
+    fn planar_depth(&self, point: XY) -> f64 {
+        1.0 + point.x * self.depth_slope.x + point.y * self.depth_slope.y
     }
 
     fn screen(&self, point: XY) -> Option<Pos2> {
@@ -235,17 +291,19 @@ impl Camera {
 
     fn world(&self, point: Pos2) -> Option<XY> {
         let offset = point - self.center;
-        let y = -f64::from(offset.y);
-        let denominator = self.cos_pitch - y * self.depth_slope;
-        if denominator <= 0.0 {
+        let image = xy(f64::from(offset.x), -f64::from(offset.y));
+        // Move the perspective divide to the left and solve for sheet X and Y.
+        let x_axis = self.image_x - image * self.depth_slope.x;
+        let y_axis = self.image_y - image * self.depth_slope.y;
+        let determinant = x_axis.x * y_axis.y - x_axis.y * y_axis.x;
+        if determinant <= 0.0 {
             return None;
         }
-        let rotated_y = y / denominator;
-        let depth = 1.0 + rotated_y * self.depth_slope;
-        (depth >= NEAR_DEPTH).then(|| {
-            let point = xy(f64::from(offset.x) * depth, rotated_y) / self.scale;
-            self.target + rotate(point, -self.yaw)
-        })
+        let point = xy(
+            image.x * y_axis.y - image.y * y_axis.x,
+            x_axis.x * image.y - x_axis.y * image.x,
+        ) / determinant;
+        (self.planar_depth(point) >= NEAR_DEPTH).then(|| self.target + point / self.scale)
     }
 
     fn segment(&self, a: Projected, b: Projected) -> Option<[Pos2; 2]> {
@@ -259,12 +317,13 @@ impl Camera {
     }
 }
 
-pub fn show(ui: &mut Ui, study: &mut Study) -> Option<XY> {
+pub(crate) fn show(ui: &mut Ui, study: &mut Study, motion: ViewMotion) -> Option<XY> {
     let (response, painter) = ui.allocate_painter(ui.available_size(), Sense::click_and_drag());
     let rect = response.rect;
     if study.view.fit {
         study.view.fit_bounds(study.bounds(), rect);
     }
+    study.view.navigate(rect, motion);
 
     let hover = response.hover_pos();
     let pointer = ui.input(|input| input.pointer.interact_pos());
@@ -315,7 +374,7 @@ pub fn show(ui: &mut Ui, study: &mut Study) -> Option<XY> {
         && (response.dragged_by(PointerButton::Secondary)
             || (view.primary_orbit && response.dragged_by(PointerButton::Primary)));
     if orbiting {
-        view.orbit_by(f64::from(delta.x) * 0.45, -f64::from(delta.y) * 0.008);
+        view.orbit_by(f64::from(delta.x) * 0.45, -f64::from(delta.y) * 0.008, 0.0);
         ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
     }
     let suppress_edit = view.primary_orbit || orbiting;
@@ -842,7 +901,7 @@ fn paint_axes(painter: &Painter, view: &View, rect: Rect) {
         (xy(0.0, 1.0), 0.0, "Y", Color32::from_rgb(115, 214, 166)),
         (ORIGIN, 1.0, "Z", Color32::from_rgb(120, 171, 248)),
     ] {
-        let projected = view.project_delta(axis, z);
+        let (projected, _) = view.project_delta(axis, z);
         let delta = 27.0 * vec2(projected.x as f32, -projected.y as f32);
         if label == "Z" && delta.length() < 1.0 {
             painter.circle_filled(origin, 3.0, color);
@@ -882,7 +941,7 @@ mod tests {
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE)
                 .show(ctx, |ui| {
-                    show(ui, study);
+                    show(ui, study, ViewMotion::default());
                 });
         })
     }
@@ -1041,6 +1100,52 @@ mod tests {
     }
 
     #[test]
+    fn six_axis_navigation_preserves_picking_and_fit() {
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+        let mut view = View::default();
+        view.navigate(
+            rect,
+            ViewMotion {
+                pan: xy(48.0, -31.0),
+                log_zoom: 1.5_f64.ln(),
+                yaw: 25.0,
+                pitch: 0.6,
+                side_tilt: 0.7,
+            },
+        );
+        let camera = view.camera(rect);
+        assert!(view.orbit);
+        assert!((view.scale - 1.5).abs() < 1e-10);
+        assert!(
+            camera
+                .screen(ORIGIN)
+                .unwrap()
+                .distance(rect.center() + vec2(48.0, -31.0))
+                < 1e-4
+        );
+        let torch_height = camera.project_at(view.target, 20.0).image;
+        assert!(torch_height.x > 0.0 && torch_height.y > 0.0);
+
+        view.orbit_by(12.0, 0.4, 0.5);
+        let sheet = geo::Rect::new(ORIGIN, xy(300.0, 200.0));
+        view.fit_bounds(sheet, rect);
+        let camera = view.camera(rect);
+        for corner in corners(sheet) {
+            let screen = camera.screen(corner).unwrap();
+            assert!(rect.contains(screen));
+            let picked = camera.world(screen).unwrap();
+            assert!((picked.x - corner.x).abs() < 1e-4);
+            assert!((picked.y - corner.y).abs() < 1e-4);
+        }
+
+        view.set_orbit(false);
+        assert_eq!(
+            view.camera(rect).project_at(view.target, 20.0).image,
+            ORIGIN
+        );
+    }
+
+    #[test]
     fn orbit_keeps_visible_edges_when_geometry_crosses_the_near_plane() {
         let rect = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
         let view = View {
@@ -1113,7 +1218,7 @@ mod tests {
                 }],
             );
             assert!(study.view.orbit);
-            assert!(study.view.project_delta(ORIGIN, 1.0).y > 0.0);
+            assert!(study.view.project_delta(ORIGIN, 1.0).0.y > 0.0);
             assert_eq!(study.parts[0].position, xy(150.0, 100.0));
             assert!(study.selected.is_empty());
         }

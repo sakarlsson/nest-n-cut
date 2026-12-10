@@ -28,7 +28,9 @@ Open **Nest & Cut** from GNOME Activities. The executable installs to `~/.local/
 
 ### SpaceMouse Compact on Linux
 
-With Nest & Cut focused, twist the cap to orbit around the sheet and tilt it forward or back to change the viewing angle. If the desktop account cannot open the controller, install the device-specific udev rule from the repository root:
+With Nest & Cut focused, slide the cap left, right, forward, or back to pan the view. Lift it to zoom in and press it down to zoom out. Twist the cap to turn the sheet and tilt it forward, back, or sideways to change the viewing angle. **Top** restores the plan view.
+
+If the desktop account cannot open the controller, install the device-specific udev rule from the repository root:
 
 ```sh
 sudo install -m 0644 assets/60-nest-n-cut-spacemouse.rules /etc/udev/rules.d/

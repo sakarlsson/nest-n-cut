@@ -569,13 +569,14 @@ impl App {
             .show(ctx, |ui| self.ribbon(ui));
 
         #[cfg(target_os = "linux")]
-        if let Some(spacemouse) = &self.spacemouse {
-            let (yaw, pitch) = spacemouse.take_rotation();
-            let view = &mut self.studies[self.active].view;
-            if ctx.input(|input| input.focused) && !view.moving_parts() {
-                view.orbit_by(yaw, pitch);
-            }
-        }
+        let view_motion = self
+            .spacemouse
+            .as_ref()
+            .map(|device| device.take_motion())
+            .filter(|_| ctx.input(|input| input.focused))
+            .unwrap_or_default();
+        #[cfg(not(target_os = "linux"))]
+        let view_motion = viewport::ViewMotion::default();
 
         let mut pointer = None;
         egui::TopBottomPanel::bottom("status")
@@ -628,7 +629,9 @@ impl App {
             .frame(Frame::NONE)
             .show(ctx, |ui| {
                 let study = &mut self.studies[self.active];
-                pointer = ui.push_id(study.id, |ui| viewport::show(ui, study)).inner;
+                pointer = ui
+                    .push_id(study.id, |ui| viewport::show(ui, study, view_motion))
+                    .inner;
             })
             .response
             .rect;
