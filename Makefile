@@ -1,7 +1,6 @@
 .PHONY: build install
 
-build:
-	cargo build --locked --release
+build: install
 
 install:
 	bash scripts/install-user.sh

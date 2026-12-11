@@ -18,13 +18,13 @@ cargo run --locked -- example-dxf/example-1-01-Body1-f4.dxf
 
 ### Install for your account
 
-From the repository root, build the release version and install the app, launcher, and icon for your account.
+From the repository root, build the release version and refresh the installed app, launcher, and icon for your account.
 
 ```sh
-make install
+make build
 ```
 
-Open **Nest & Cut** from GNOME Activities. The executable installs to `~/.local/bin`. The launcher and icon install under `$XDG_DATA_HOME` or `~/.local/share`. Run `make install` again to update the installed copy. Use `make build` to build the release version in the checkout.
+Open **Nest & Cut** from GNOME Activities. The executable installs to `~/.local/bin`. The launcher and icon install under `$XDG_DATA_HOME` or `~/.local/share`. Each `make build` refreshes the installed copy. Plain `make` and `make install` do the same. To compile without installing, run `cargo build --locked --release`.
 
 ### SpaceMouse Compact on Linux
 
