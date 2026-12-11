@@ -6,7 +6,7 @@ use super::{
     ARC_TOLERANCE, ContourCut, ContourKind, CutProfile, Footprint, PlasmaSettings, Segment, Start,
     Toolpath, TravelMode, Traverse, contour_starts, distance,
     neighbors::Graph,
-    routing::{LoosePiece, Router, Waypoints},
+    routing::{Departure, LoosePiece, Router, Waypoints},
 };
 use crate::geometry::{Outline, Profile, XY, xy};
 
@@ -22,6 +22,14 @@ struct Contour {
 }
 
 impl Contour {
+    fn departure(&self, start: &Start) -> Departure {
+        Departure {
+            point: start.exit(),
+            outward: self.outward(start),
+            from_hole_lead_out: self.kind == ContourKind::Hole && start.lead_out.is_some(),
+        }
+    }
+
     fn outward(&self, start: &Start) -> XY {
         let edge_index = (start.edge + start.contour_vertices) % (self.ring.0.len() - 1);
         let edge = self.ring.0[edge_index + 1] - self.ring.0[edge_index];
@@ -353,8 +361,7 @@ fn materialize(
                 stock,
                 earlier,
                 latest.released_piece(previous.start, settings.xy_clearance),
-                exit.exit(),
-                latest.outward(exit),
+                latest.departure(exit),
                 Waypoints::Detailed,
             )
             .route(start.pierce, settings.resolved_high_retract());
@@ -501,7 +508,6 @@ struct Choice {
     lower_bound: Score,
     departure_estimate: f64,
     inner_jump: usize,
-    first_move_estimate: f64,
 }
 
 fn estimate_departure(contour: &Contour, start: &Start, destination: Rect) -> f64 {
@@ -563,12 +569,9 @@ fn search(
                     continue;
                 }
                 let part = &parts[contour.owner];
-                let look_ahead = contour.hole_index.is_some() || guided;
-                let mut successors = if look_ahead || last.is_none() {
-                    state.eligible_after(index, contours, parts, order)
-                } else {
-                    Vec::new()
-                };
+                // Keep accounting for the next part even in the unrestricted search,
+                // where a high retract on another cut may rule out a guided route.
+                let mut successors = state.eligible_after(index, contours, parts, order);
                 let terminal = part
                     .outside
                     .filter(|&outside| contour.hole_index.is_some() && successors == [outside]);
@@ -594,11 +597,7 @@ fn search(
                     let inner = part.inner.as_ref().unwrap();
                     let links = &inner.outside_links[contour.hole_index.unwrap()];
                     let has_link = links.iter().any(|&linked| linked);
-                    let onward = if guided {
-                        state.eligible_after(outside_index, contours, parts, order)
-                    } else {
-                        Vec::new()
-                    };
+                    let onward = state.eligible_after(outside_index, contours, parts, order);
                     for (start, &linked) in outside.starts.iter().zip(links) {
                         if linked || !has_link {
                             let bias = onward
@@ -622,7 +621,7 @@ fn search(
                 });
                 for (start, candidate) in contour.starts.iter().enumerate() {
                     // Budget for departure before pruning alternative starts.
-                    let estimate = if terminal.is_some() {
+                    let departure_estimate = if terminal.is_some() {
                         let exit = candidate.exit();
                         let outward = contour.outward(candidate);
                         terminal_pierces
@@ -635,7 +634,7 @@ fn search(
                         successors
                             .iter()
                             .map(|&next| {
-                                let target = if contour.kind == ContourKind::Outside && guided {
+                                let target = if contour.kind == ContourKind::Outside {
                                     parts[contours[next].owner].outside.unwrap_or(next)
                                 } else {
                                     next
@@ -644,7 +643,6 @@ fn search(
                             })
                             .fold(f64::INFINITY, f64::min)
                     };
-                    let departure_estimate = if look_ahead { estimate } else { 0.0 };
                     let inner_jump = usize::from(previous_hole.is_some_and(|from| {
                         !part
                             .inner
@@ -665,7 +663,6 @@ fn search(
                         },
                         departure_estimate,
                         inner_jump,
-                        first_move_estimate: if last.is_none() { estimate } else { 0.0 },
                     });
                 }
             }
@@ -675,18 +672,13 @@ fn search(
                     stock,
                     released[1..].to_vec(),
                     released[0],
-                    exit.unwrap(),
-                    contour.outward(&contour.starts[last.start]),
+                    contour.departure(&contour.starts[last.start]),
                     waypoints,
                 )
             });
             routes.push((router, released));
         }
-        choices.sort_by(|a, b| {
-            a.lower_bound
-                .compare(b.lower_bound)
-                .then_with(|| a.first_move_estimate.total_cmp(&b.first_move_estimate))
-        });
+        choices.sort_by(|a, b| a.lower_bound.compare(b.lower_bound));
         let mut next: Vec<State> = Vec::with_capacity(width);
         for choice in choices {
             if next.len() == width && choice.lower_bound.compare(next[width - 1].rank()).is_gt() {

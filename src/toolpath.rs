@@ -602,6 +602,7 @@ mod tests {
         let path = plan(&stock, &parts, settings).unwrap();
         assert_eq!(path.cuts.len(), 3);
         assert_eq!(path.cuts[0].kind, ContourKind::Hole);
+        assert_eq!(path.traverses[0].mode, TravelMode::Normal);
         let sample = |from, movement: Segment| {
             LineString::new(
                 std::iter::once(from)
@@ -932,6 +933,46 @@ mod tests {
             path.traverses[0].mode,
             TravelMode::HighRetract { height: 33.0 }
         );
+    }
+
+    #[test]
+    fn five_nested_sample_parts_face_the_next_part_with_lead_out() {
+        let mut dxf = include_bytes!("../example-dxf/example-1-01-Body1-f4.dxf").as_slice();
+        let part = dxf_profiles("Sample", &mut dxf).unwrap().remove(0);
+        let study = crate::study::Study::new(1, "Sample".into());
+        let layout = nest(
+            &study.sheet,
+            vec![part; 5],
+            NestSettings {
+                gap: 11.5,
+                margin: 5.0,
+                ..Default::default()
+            },
+        );
+        assert_eq!(layout.placed, 5);
+        let settings = PlasmaSettings {
+            lead_out_enabled: true,
+            ..study.plasma
+        };
+        let path = plan(&study.sheet, &layout.profiles, settings).unwrap();
+
+        assert_eq!(path.high_retract_count, 0);
+        for index in [8, 11] {
+            let cut = &path.cuts[index];
+            let next = &path.cuts[index + 1];
+            let source = layout.profiles[cut.part_index].bounds();
+            let target = layout.profiles[next.part_index].bounds();
+            assert_eq!(cut.kind, ContourKind::Outside);
+            assert!(target.min().x > source.max().x);
+            assert!(
+                cut.entry().x >= source.max().x,
+                "Cut {} enters at {:?} on {source:?}",
+                index + 1,
+                cut.entry()
+            );
+            assert_eq!(path.traverses[index].mode, TravelMode::Normal);
+            assert_eq!(path.traverses[index].points, [cut.exit(), next.pierce]);
+        }
     }
 
     #[test]

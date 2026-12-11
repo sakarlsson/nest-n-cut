@@ -1,5 +1,5 @@
 use geo::{
-    BooleanOps, BoundingRect, Buffer, Distance, Euclidean, Intersects, Line, LineString,
+    BooleanOps, BoundingRect, Buffer, Contains, Distance, Euclidean, Intersects, Line, LineString,
     MultiPolygon, Point, Polygon, Rect, Relate,
     bool_ops::unary_union,
     line_intersection::{LineIntersection, line_intersection},
@@ -71,62 +71,67 @@ impl LoosePiece {
                 }))
     }
 
-    fn allows_departure(&self, line: Line, outward: XY) -> bool {
-        if !self.keepout.intersects(&Point::from(line.start)) {
+    fn allows_departure(&self, departure: Departure, to: XY) -> bool {
+        let line = Line::new(departure.point, to);
+        let start = Point::from(line.start);
+        if !self.keepout.intersects(&start) {
             return !self.blocks(line, line.bounding_rect());
         }
         let delta = line.end - line.start;
-        if delta.x * outward.x + delta.y * outward.y <= EPSILON
+        if delta.x * departure.outward.x + delta.y * departure.outward.y <= EPSILON
             || self.region.intersects(&Point::from(line.end))
             || self.keepout.intersects(&Point::from(line.end))
         {
             return false;
         }
-        // Contact with the raw cut edge is legal only at the start. In particular,
-        // a straight line cannot leave one side of a concavity and cross the other.
-        if self
-            .region
-            .exterior()
-            .lines()
-            .any(|edge| match line_intersection(line, edge) {
-                Some(LineIntersection::SinglePoint { intersection, .. }) => {
-                    distance(line.start, intersection) > EPSILON
-                }
-                Some(LineIntersection::Collinear { .. }) => true,
-                None => false,
-            })
-        {
+        // A hole lead-out can finish inside the slug just released. Allow a single
+        // outward crossing from there. Other departures may only touch at the start.
+        let inside_slug = departure.from_hole_lead_out && self.region.contains(&start);
+        let at_start = (!inside_slug).then_some(line.start);
+        if unique_contact(line, self.region.exterior().lines(), at_start).is_none() {
             return false;
         }
         // Allow one connected prefix inside the new piece's buffer. An isolated
         // tangent later in the move counts as another contact and disqualifies it.
-        let mut crossing = None;
-        for polygon in &self.keepout {
-            for ring in polygon
+        let edges = self.keepout.iter().flat_map(|polygon| {
+            polygon
                 .interiors()
                 .iter()
                 .chain(std::iter::once(polygon.exterior()))
-            {
-                for edge in ring.lines() {
-                    match line_intersection(line, edge) {
-                        Some(LineIntersection::SinglePoint { intersection, .. }) => {
-                            if crossing.is_some_and(|first| distance(first, intersection) > EPSILON)
-                            {
-                                return false;
-                            }
-                            crossing = Some(intersection);
-                        }
-                        Some(LineIntersection::Collinear { .. }) => return false,
-                        None => {}
-                    }
-                }
-            }
-        }
-        crossing.is_some_and(|exit| {
+                .flat_map(LineString::lines)
+        });
+        unique_contact(line, edges, None).is_some_and(|exit| {
             let remainder = Line::new(exit, line.end);
             !self.blocks(remainder, remainder.bounding_rect())
         })
     }
+}
+
+fn unique_contact(
+    line: Line,
+    edges: impl Iterator<Item = Line>,
+    mut contact: Option<XY>,
+) -> Option<XY> {
+    for edge in edges {
+        match line_intersection(line, edge) {
+            Some(LineIntersection::SinglePoint { intersection, .. }) => {
+                if contact.is_some_and(|first| distance(first, intersection) > EPSILON) {
+                    return None;
+                }
+                contact.get_or_insert(intersection);
+            }
+            Some(LineIntersection::Collinear { .. }) => return None,
+            None => {}
+        }
+    }
+    contact
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Departure {
+    pub point: XY,
+    pub outward: XY,
+    pub from_hole_lead_out: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -139,8 +144,7 @@ pub(super) struct Router<'a> {
     stock: Rect,
     earlier: Vec<&'a LoosePiece>,
     latest: &'a LoosePiece,
-    exit: XY,
-    outward: XY,
+    departure: Departure,
     waypoints: Waypoints,
     graph: Option<Graph>,
 }
@@ -150,16 +154,14 @@ impl<'a> Router<'a> {
         stock: Rect,
         earlier: Vec<&'a LoosePiece>,
         latest: &'a LoosePiece,
-        exit: XY,
-        outward: XY,
+        departure: Departure,
         waypoints: Waypoints,
     ) -> Self {
         Self {
             stock,
             earlier,
             latest,
-            exit,
-            outward,
+            departure,
             waypoints,
             graph: None,
         }
@@ -168,7 +170,7 @@ impl<'a> Router<'a> {
     pub fn route(&mut self, pierce: XY, high_retract: f64) -> Traverse {
         if self.departure_clear(pierce) {
             return Traverse {
-                points: vec![self.exit, pierce],
+                points: vec![self.departure.point, pierce],
                 mode: TravelMode::Normal,
             };
         }
@@ -187,7 +189,7 @@ impl<'a> Router<'a> {
         }
         let Some(mut index) = end else {
             return Traverse {
-                points: vec![self.exit, pierce],
+                points: vec![self.departure.point, pierce],
                 mode: TravelMode::HighRetract {
                     height: high_retract,
                 },
@@ -201,7 +203,7 @@ impl<'a> Router<'a> {
             };
             index = previous;
         }
-        points.push(self.exit);
+        points.push(self.departure.point);
         points.reverse();
         Traverse {
             points,
@@ -210,10 +212,10 @@ impl<'a> Router<'a> {
     }
 
     fn departure_clear(&self, to: XY) -> bool {
-        let line = Line::new(self.exit, to);
+        let line = Line::new(self.departure.point, to);
         let bounds = line.bounding_rect();
         !self.earlier.iter().any(|piece| piece.blocks(line, bounds))
-            && self.latest.allows_departure(line, self.outward)
+            && self.latest.allows_departure(self.departure, to)
     }
 
     fn segment_clear(&self, from: XY, to: XY) -> bool {
@@ -256,7 +258,7 @@ impl<'a> Router<'a> {
             .iter()
             .map(|node| {
                 if self.departure_clear(*node) {
-                    distance(self.exit, *node)
+                    distance(self.departure.point, *node)
                 } else {
                     f64::INFINITY
                 }
@@ -305,6 +307,14 @@ mod tests {
         LoosePiece::new(rectangle(min, max), 1.0)
     }
 
+    fn departure(point: XY, outward: XY) -> Departure {
+        Departure {
+            point,
+            outward,
+            from_hole_lead_out: false,
+        }
+    }
+
     #[test]
     fn uses_direct_travel_and_detours_around_loose_pieces() {
         let stock = Rect::new(xy(0.0, 0.0), xy(40.0, 30.0));
@@ -315,8 +325,7 @@ mod tests {
             stock,
             vec![&blocker],
             &latest,
-            exit,
-            xy(1.0, 0.0),
+            departure(exit, xy(1.0, 0.0)),
             Waypoints::Bounds,
         );
         let direct = router.route(xy(12.0, 15.0), 25.0);
@@ -345,8 +354,7 @@ mod tests {
                 stock,
                 vec![&blocker],
                 &latest,
-                exit,
-                xy(1.0, 0.0),
+                departure(exit, xy(1.0, 0.0)),
                 waypoints,
             );
             assert_eq!(
@@ -384,8 +392,7 @@ mod tests {
                 stock,
                 vec![&obstacle],
                 &latest,
-                exit,
-                xy(1.0, 0.0),
+                departure(exit, xy(1.0, 0.0)),
                 waypoints,
             )
         };
@@ -451,10 +458,19 @@ mod tests {
         ])
         .unwrap();
         let loose = LoosePiece::new(region, 1.0);
-        let exit = xy(3.0, 6.0);
-        let outward = xy(1.0, 0.0);
-        assert!(loose.allows_departure(Line::new(exit, xy(5.0, 12.0)), outward));
-        assert!(!loose.allows_departure(Line::new(exit, xy(12.0, 6.0)), outward));
-        assert!(!loose.allows_departure(Line::new(exit, xy(3.0, 12.0)), outward));
+        let edge = departure(xy(3.0, 6.0), xy(1.0, 0.0));
+        assert!(loose.allows_departure(edge, xy(5.0, 12.0)));
+        assert!(!loose.allows_departure(edge, xy(12.0, 6.0)));
+        assert!(!loose.allows_departure(edge, xy(3.0, 12.0)));
+
+        let inside = departure(xy(2.5, 6.0), xy(1.0, 0.0));
+        assert!(!loose.allows_departure(inside, xy(5.0, 12.0)));
+        let lead_out = Departure {
+            from_hole_lead_out: true,
+            ..inside
+        };
+        assert!(loose.allows_departure(lead_out, xy(5.0, 12.0)));
+        assert!(!loose.allows_departure(lead_out, xy(12.0, 6.0)));
+        assert!(!loose.allows_departure(lead_out, xy(-2.0, 6.0)));
     }
 }
