@@ -36,6 +36,7 @@ pub struct App {
     arrivals: Receiver<ImportStudy>,
     api_address: Result<String, String>,
     nest_panel_open: bool,
+    entry_panel_open: bool,
     nest_settings: NestSettings,
     settings_path: Option<PathBuf>,
     settings_error: Option<String>,
@@ -80,6 +81,7 @@ impl App {
             arrivals,
             api_address,
             nest_panel_open: false,
+            entry_panel_open: false,
             nest_settings,
             settings_path,
             settings_error,
@@ -269,6 +271,7 @@ impl App {
                     self.nest_panel_open = !self.nest_panel_open;
                     if self.nest_panel_open {
                         self.toolpath_panel.open = false;
+                        self.entry_panel_open = false;
                     }
                 }
                 if command(
@@ -313,7 +316,22 @@ impl App {
                 }
             });
             ribbon_separator(ui);
-            ribbon_group(ui, "Cutting", 74.0, |ui| {
+            ribbon_group(ui, "Cutting", 150.0, |ui| {
+                if command(
+                    ui,
+                    Icon::EntryPoint,
+                    "Entry points",
+                    "Choose where the torch enters each contour",
+                    editable,
+                    self.entry_panel_open,
+                ) {
+                    self.entry_panel_open = !self.entry_panel_open;
+                    if self.entry_panel_open {
+                        self.nest_panel_open = false;
+                        self.toolpath_panel.open = false;
+                        study.view.set_tool(Tool::EntryPoints { remove: false });
+                    }
+                }
                 if command(
                     ui,
                     Icon::Toolpath,
@@ -325,6 +343,7 @@ impl App {
                     self.toolpath_panel.open = !self.toolpath_panel.open;
                     if self.toolpath_panel.open {
                         self.nest_panel_open = false;
+                        self.entry_panel_open = false;
                     }
                 }
             });
@@ -362,7 +381,9 @@ impl App {
                 }
             });
         });
-        if !self.toolpath_panel.open && study.view.tool == Tool::CutContours {
+        if (!self.toolpath_panel.open && study.view.tool == Tool::CutContours)
+            || (!self.entry_panel_open && study.view.tool.is_entry_points())
+        {
             study.view.set_tool(Tool::Select);
         }
         if import {
@@ -490,7 +511,9 @@ impl App {
         } else if fit {
             self.studies[self.active].view.request_fit();
         } else if let Some(edit) = edit
-            && self.studies[self.active].view.tool == Tool::Select
+            && (self.studies[self.active].view.tool == Tool::Select
+                || (self.studies[self.active].view.tool.is_entry_points()
+                    && matches!(edit, Edit::Copy | Edit::Paste)))
         {
             self.edit(ctx, edit, pointer);
         }
@@ -521,6 +544,67 @@ impl App {
         if action.submitted {
             study.view.set_tool(Tool::Select);
             study.start_nest(ctx, self.nest_settings);
+        }
+    }
+
+    fn entry_panel(&mut self, ctx: &egui::Context, canvas: Rect) {
+        if !self.entry_panel_open {
+            return;
+        }
+        let study = &mut self.studies[self.active];
+        let count: usize = study
+            .selected
+            .iter()
+            .map(|&index| study.parts[index].entry_count())
+            .sum();
+        let editable = study.nesting.is_none() && !study.parts.is_empty();
+        let action = task_panel::show(
+            ctx,
+            canvas,
+            "entry-task",
+            "Cut Entry Points",
+            Icon::EntryPoint,
+            |ui| {
+                task_study_name(ui, &study.name);
+                ui.label(if study.parts.is_empty() {
+                "Import a profile to set its entry points."
+            } else {
+                "Click an outside or inside edge. Setting a point replaces the point on that contour."
+            });
+                ui.add_enabled_ui(editable, |ui| {
+                    ui.horizontal(|ui| {
+                        for (remove, label) in [(false, "Set point"), (true, "Remove point")] {
+                            let tool = Tool::EntryPoints { remove };
+                            if ui
+                                .selectable_label(study.view.tool == tool, label)
+                                .clicked()
+                            {
+                                study.view.set_tool(tool);
+                            }
+                        }
+                    })
+                });
+                TaskAction {
+                    label: "Clear selected",
+                    enabled: editable && count > 0,
+                    disabled_help: (count == 0)
+                        .then(|| "Select a profile with entry points".into()),
+                    busy: None,
+                }
+            },
+        );
+        if action.submitted {
+            for &index in &study.selected {
+                study.parts[index].clear_entries();
+            }
+            study.invalidate_toolpath();
+            study.status = "Cleared entry points on selected profiles".into();
+        }
+        if action.closed {
+            self.entry_panel_open = false;
+            if study.view.tool.is_entry_points() {
+                study.view.set_tool(Tool::Select);
+            }
         }
     }
 
@@ -558,7 +642,12 @@ impl App {
                     .stroke(Stroke::new(1.0_f32, BORDER))
                     .inner_margin(Margin::symmetric(10, 6)),
             )
-            .show(ctx, |ui| self.ribbon(ui));
+            .show(ctx, |ui| {
+                ScrollArea::horizontal()
+                    .id_salt("ribbon-commands")
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| self.ribbon(ui));
+            });
 
         #[cfg(target_os = "linux")]
         let view_motion = self
@@ -629,6 +718,7 @@ impl App {
             .rect;
 
         self.nesting_panel(ctx, canvas);
+        self.entry_panel(ctx, canvas);
         self.toolpath_panel
             .show(ctx, canvas, &mut self.studies[self.active]);
         self.shortcuts(ctx, pointer);
@@ -926,6 +1016,7 @@ pub(crate) enum Icon {
     Rectangle,
     Polygon,
     Nest,
+    EntryPoint,
     Toolpath,
     Rotate,
     Cut,
@@ -985,6 +1076,11 @@ impl Icon {
                 box_at(-8.0, -8.0, 16.0, 16.0);
                 box_at(-4.5, 0.0, 3.0, 4.5);
                 box_at(1.5, -4.5, 3.0, 9.0);
+            }
+            Self::EntryPoint => {
+                line(&[(-8.0, 6.0), (0.0, 6.0), (7.0, -1.0), (7.0, -7.0)]);
+                circle(0.0, 6.0, 3.0);
+                line(&[(-5.0, -5.0), (-1.0, 2.0)]);
             }
             Self::Toolpath => {
                 circle(-6.0, 5.0, 1.5);
@@ -1087,7 +1183,7 @@ fn style(ctx: &egui::Context) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::geometry::{ORIGIN, rectangle, xy};
+    use crate::geometry::{EntryPoint, ORIGIN, ProfileContour, rectangle, xy};
 
     fn test_app() -> App {
         let (_sender, arrivals) = mpsc::sync_channel(1);
@@ -1099,6 +1195,7 @@ mod tests {
             arrivals,
             api_address: Ok(String::new()),
             nest_panel_open: false,
+            entry_panel_open: false,
             nest_settings: NestSettings::default(),
             settings_path: None,
             settings_error: None,
@@ -1183,6 +1280,78 @@ mod tests {
         assert_eq!(destination.parts[0].angle, 90.0);
         let delta = destination.parts[1].position - destination.parts[0].position;
         assert_eq!(delta, xy(40.0, 0.0));
+    }
+
+    #[test]
+    fn entry_panel_opens_and_the_clipboard_copies_points_independently() {
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        let mut part = Profile::new("Part", rectangle(xy(10.0, 10.0), xy(30.0, 20.0)));
+        let contour = ProfileContour::Outside;
+        let entry = EntryPoint {
+            edge: 1,
+            fraction: 0.3,
+        };
+        part.set_entry(contour, entry);
+        app.studies[0].append(vec![part]);
+
+        let frame = |app: &mut App, events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(880.0, 560.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| app.show(ctx),
+            )
+        };
+        let click_label = |app: &mut App, label: &str| {
+            let pos = frame(app, vec![])
+                .shapes
+                .iter()
+                .rev()
+                .find_map(|clipped| {
+                    if let Shape::Text(text) = &clipped.shape
+                        && text.galley.text() == label
+                    {
+                        let center = text.pos + text.galley.size() / 2.0;
+                        return clipped.clip_rect.contains(center).then_some(center);
+                    }
+                    None
+                })
+                .unwrap_or_else(|| panic!("Missing UI label {label:?}"));
+            frame(app, vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                frame(
+                    app,
+                    vec![egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                );
+            }
+        };
+
+        frame(&mut app, vec![]);
+        click_label(&mut app, "Entry points");
+        assert!(app.entry_panel_open);
+        assert!(app.studies[0].view.tool.is_entry_points());
+        frame(&mut app, vec![egui::Event::Copy]);
+        app.new_study(Some("Destination".into()));
+        frame(&mut app, vec![egui::Event::Paste(CLIPBOARD_LABEL.into())]);
+        let pasted = &app.studies[1].parts[0];
+        assert_eq!(pasted.entries().next(), Some((contour, entry)));
+        assert_ne!(pasted.position, app.studies[0].parts[0].position);
+        click_label(&mut app, "Clear selected");
+        assert_eq!(app.studies[1].parts[0].entry_count(), 0);
+        assert_eq!(
+            app.studies[0].parts[0].entries().next(),
+            Some((contour, entry))
+        );
+        click_label(&mut app, "Close");
+        assert!(!app.entry_panel_open);
     }
 
     #[test]

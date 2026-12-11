@@ -1,8 +1,8 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use geo::{
     BoundingRect, Buffer, Distance, Euclidean, Intersects, LineString, MapCoords, Orient, Polygon,
-    Rect, Relate, Validation, orient::Direction,
+    Rect, Relate, Validation, orient::Direction, winding_order::Winding,
 };
 use serde::{Deserialize, Serialize};
 
@@ -272,6 +272,7 @@ struct CutProfile {
     footprint: Footprint,
     outside: bool,
     hole_count: usize,
+    entries: BTreeMap<ProfileContour, XY>,
 }
 
 impl CutProfile {
@@ -359,11 +360,37 @@ fn footprint(index: usize, part: &Profile, offset: f64) -> Result<CutProfile, St
         material = material.orient(Direction::Reversed);
     }
     let bounds = material.bounding_rect().expect("nonempty cut footprint");
+    let mut entries = BTreeMap::new();
+    for (contour, entry) in part.entries() {
+        if !part.cut_enabled(contour) {
+            continue;
+        }
+        let ring = part.outline.contour(contour);
+        let edge = ring.0[entry.edge + 1] - ring.0[entry.edge];
+        let normal = xy(-edge.y, edge.x) / edge.x.hypot(edge.y);
+        let waste_left = ring.is_ccw() == matches!(contour, ProfileContour::Hole(_));
+        let offset = if waste_left { offset } else { -offset };
+        let target = part.transform(entry.point(ring) + normal * offset);
+        let compensated_contour = match contour {
+            ProfileContour::Outside => ProfileContour::Outside,
+            ProfileContour::Hole(index) => {
+                // Buffering can reorder the holes, and disabled holes are appended.
+                let source = Polygon::new(nominal.interiors()[index].clone(), vec![]);
+                let index = material.interiors()[..hole_count]
+                    .iter()
+                    .position(|ring| source.relate(ring).is_covers())
+                    .ok_or("Could not match the selected hole entry after kerf compensation")?;
+                ProfileContour::Hole(index)
+            }
+        };
+        entries.insert(compensated_contour, target);
+    }
     Ok(CutProfile {
         index,
         footprint: Footprint { material, bounds },
         outside,
         hole_count,
+        entries,
     })
 }
 
@@ -487,7 +514,7 @@ fn compensated(nominal: Polygon, offset: f64) -> Result<Polygon, String> {
 mod tests {
     use super::*;
     use crate::{
-        geometry::rectangle,
+        geometry::{EntryPoint, rectangle},
         import::dxf_profiles,
         nesting::{NestSettings, nest},
     };
@@ -835,7 +862,7 @@ mod tests {
         for (owner, footprint) in footprints.iter().enumerate() {
             for (_, ring) in footprint.rings() {
                 let area = Polygon::new(ring.clone(), vec![]).unsigned_area();
-                let starts = contour_starts(ring, &stock.shape, &footprints, owner, settings);
+                let starts = contour_starts(ring, &stock.shape, &footprints, owner, settings, None);
                 let legacy = &starts[0];
                 baseline.push((area, legacy.contour_end, legacy.pierce));
                 changed_start |= path.cuts.iter().any(|cut| {
@@ -933,6 +960,66 @@ mod tests {
             path.traverses[0].mode,
             TravelMode::HighRetract { height: 33.0 }
         );
+    }
+
+    #[test]
+    fn manual_entries_follow_rotation_kerf_and_enabled_contours() {
+        let outer = rectangle(xy(20.0, 20.0), xy(120.0, 90.0));
+        let holes = [
+            rectangle(xy(35.0, 40.0), xy(55.0, 65.0)),
+            rectangle(xy(80.0, 40.0), xy(100.0, 65.0)),
+        ];
+        let mut part = Profile::new(
+            "Frame",
+            Polygon::new(
+                outer.exterior().clone(),
+                holes.iter().map(|hole| hole.exterior().clone()).collect(),
+            ),
+        );
+        let outside = ProfileContour::Outside;
+        let hole = ProfileContour::Hole(1);
+        let choose_right = |contour| {
+            let ring = part.outline.contour(contour);
+            let right = ring.bounding_rect().unwrap().max().x;
+            EntryPoint {
+                edge: ring
+                    .lines()
+                    .position(|edge| edge.start.x == right && edge.end.x == right)
+                    .unwrap(),
+                fraction: 0.39,
+            }
+        };
+        let outside_entry = choose_right(outside);
+        let hole_entry = choose_right(hole);
+        part.set_entry(outside, outside_entry);
+        part.set_entry(hole, hole_entry);
+        part.toggle_cut(ProfileContour::Hole(0));
+        part.position = xy(150.0, 100.0);
+        part.angle = 90.0;
+        let stock = Outline::new(rectangle(xy(0.0, 0.0), xy(300.0, 200.0)));
+        let settings = PlasmaSettings::default();
+        let offset = settings.kerf_width / 2.0;
+        let path = plan(&stock, std::slice::from_ref(&part), settings).unwrap();
+        assert_eq!(path.cuts.len(), 2);
+        for (cut, contour, entry, offset_x) in [
+            (&path.cuts[0], hole, hole_entry, -offset),
+            (&path.cuts[1], outside, outside_entry, offset),
+        ] {
+            let target =
+                part.transform(entry.point(part.outline.contour(contour)) + xy(offset_x, 0.0));
+            assert!(
+                distance(cut.entry(), target) < 1e-5,
+                "{cut:?} versus {target:?}"
+            );
+            assert_ne!(cut.pierce, cut.entry());
+        }
+
+        let oversized = PlasmaSettings {
+            lead_in_radius: 80.0,
+            ..settings
+        };
+        let error = plan(&stock, &[part], oversized).unwrap_err();
+        assert!(error.contains("The selected entry does not fit"), "{error}");
     }
 
     #[test]

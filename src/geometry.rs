@@ -1,4 +1,7 @@
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use geo::{
     Area, BoundingRect, Coord, Intersects, LineString, MapCoords, Point, Polygon, Rect, Triangle,
@@ -55,12 +58,32 @@ impl Outline {
                 .map(|(index, ring)| (ProfileContour::Hole(index), ring)),
         )
     }
+
+    pub fn contour(&self, contour: ProfileContour) -> &LineString {
+        match contour {
+            ProfileContour::Outside => self.shape.exterior(),
+            ProfileContour::Hole(index) => &self.shape.interiors()[index],
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ProfileContour {
     Outside,
     Hole(usize),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EntryPoint {
+    pub edge: usize,
+    pub fraction: f64,
+}
+
+impl EntryPoint {
+    pub fn point(self, ring: &LineString) -> XY {
+        let start = ring.0[self.edge];
+        start + (ring.0[self.edge + 1] - start) * self.fraction
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -70,6 +93,7 @@ pub struct Profile {
     pub position: XY,
     pub angle: f64,
     disabled_cuts: BTreeSet<ProfileContour>,
+    entries: BTreeMap<ProfileContour, EntryPoint>,
 }
 
 impl Profile {
@@ -81,6 +105,7 @@ impl Profile {
             position: center,
             angle: 0.0,
             disabled_cuts: BTreeSet::new(),
+            entries: BTreeMap::new(),
         }
     }
 
@@ -88,13 +113,39 @@ impl Profile {
         rotate(point, self.angle) + self.position
     }
 
+    pub fn local_point(&self, point: XY) -> XY {
+        rotate(point - self.position, -self.angle)
+    }
+
+    pub fn entries(&self) -> impl Iterator<Item = (ProfileContour, EntryPoint)> + '_ {
+        self.entries
+            .iter()
+            .map(|(&contour, &entry)| (contour, entry))
+    }
+
+    pub fn entry_count(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn set_entry(&mut self, contour: ProfileContour, entry: EntryPoint) -> bool {
+        self.entries.insert(contour, entry) != Some(entry)
+    }
+
+    pub fn clear_entry(&mut self, contour: ProfileContour) -> bool {
+        self.entries.remove(&contour).is_some()
+    }
+
+    pub fn clear_entries(&mut self) {
+        self.entries.clear();
+    }
+
     pub fn hit(&self, point: XY) -> bool {
-        let local = rotate(point - self.position, -self.angle);
+        let local = self.local_point(point);
         self.outline.shape.intersects(&Point::from(local))
     }
 
     pub fn hole_at(&self, point: XY) -> Option<usize> {
-        let local = rotate(point - self.position, -self.angle);
+        let local = self.local_point(point);
         self.outline
             .shape
             .interiors()

@@ -7,8 +7,8 @@ use eframe::egui::{
 
 use crate::{
     geometry::{
-        ORIGIN, Outline, Profile, ProfileContour, XY, bounds_of, corners, polygon, rectangle,
-        rotate, xy,
+        EntryPoint, ORIGIN, Outline, Profile, ProfileContour, XY, bounds_of, corners, polygon,
+        rectangle, rotate, xy,
     },
     study::Study,
     toolpath::{ARC_TOLERANCE, Toolpath, TravelMode},
@@ -22,6 +22,7 @@ pub const LEAD_OUT: Color32 = Color32::from_rgb(190, 163, 255);
 pub const TRAVEL: Color32 = Color32::from_rgb(147, 168, 206);
 pub const HIGH_RETRACT: Color32 = Color32::from_rgb(239, 140, 199);
 pub const SPACING_WARNING: Color32 = Color32::from_rgb(255, 155, 110);
+const ENTRY_POINT: Color32 = Color32::from_rgb(246, 232, 127);
 const DISABLED_CUT: Color32 = Color32::from_rgb(255, 102, 102);
 const CANVAS: Color32 = Color32::from_rgb(30, 40, 54);
 const GRID: Color32 = Color32::from_rgb(40, 53, 70);
@@ -45,8 +46,24 @@ pub enum Tool {
     #[default]
     Select,
     CutContours,
+    EntryPoints {
+        remove: bool,
+    },
     Rectangle,
     Polygon,
+}
+
+impl Tool {
+    pub fn is_entry_points(self) -> bool {
+        matches!(self, Self::EntryPoints { .. })
+    }
+
+    fn can_orbit(self) -> bool {
+        matches!(
+            self,
+            Self::Select | Self::CutContours | Self::EntryPoints { .. }
+        )
+    }
 }
 
 #[derive(Default)]
@@ -118,13 +135,13 @@ impl View {
         self.yaw = if orbit { 34.0 } else { 0.0 };
         self.pitch = if orbit { 0.72 } else { 0.0 };
         self.side_tilt = 0.0;
-        if orbit && self.tool != Tool::CutContours {
+        if orbit && !self.tool.can_orbit() {
             self.set_tool(Tool::Select);
         }
     }
 
     fn orbit_by(&mut self, yaw_degrees: f64, pitch_radians: f64, side_radians: f64) {
-        if !matches!(self.tool, Tool::Select | Tool::CutContours)
+        if !self.tool.can_orbit()
             || (yaw_degrees == 0.0 && pitch_radians == 0.0 && side_radians == 0.0)
         {
             return;
@@ -140,7 +157,7 @@ impl View {
     }
 
     fn navigate(&mut self, rect: Rect, motion: ViewMotion) {
-        if !matches!(self.tool, Tool::Select | Tool::CutContours) || self.moving_parts() {
+        if !self.tool.can_orbit() || self.moving_parts() {
             return;
         }
         self.orbit_by(motion.yaw, motion.pitch, motion.side_tilt);
@@ -346,7 +363,7 @@ pub(crate) fn show(ui: &mut Ui, study: &mut Study, motion: ViewMotion) -> Option
     });
     let view = &mut study.view;
     if let Some(ctrl) = control_press {
-        view.primary_orbit = ctrl && matches!(view.tool, Tool::Select | Tool::CutContours);
+        view.primary_orbit = ctrl && view.tool.can_orbit();
     }
     if let Some(mouse) = hover {
         let zoom = ui.input(|input| {
@@ -371,7 +388,7 @@ pub(crate) fn show(ui: &mut Ui, study: &mut Study, motion: ViewMotion) -> Option
         }
         ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
     }
-    let orbiting = matches!(view.tool, Tool::Select | Tool::CutContours)
+    let orbiting = view.tool.can_orbit()
         && (response.dragged_by(PointerButton::Secondary)
             || (view.primary_orbit && response.dragged_by(PointerButton::Primary)));
     if orbiting {
@@ -430,6 +447,22 @@ pub(crate) fn show(ui: &mut Ui, study: &mut Study, motion: ViewMotion) -> Option
     }
     if let Some(path) = &study.toolpath {
         paint_toolpath(&painter, &camera, path);
+    }
+    for part in &study.parts {
+        for (contour, entry) in part.entries() {
+            if let Some(point) =
+                camera.screen(part.transform(entry.point(part.outline.contour(contour))))
+            {
+                let color = if part.cut_enabled(contour) {
+                    ENTRY_POINT
+                } else {
+                    MUTED
+                };
+                painter.circle_filled(point, 5.0, CANVAS);
+                painter.circle_stroke(point, 4.5, Stroke::new(1.5_f32, color));
+                painter.circle_filled(point, 1.5, color);
+            }
+        }
     }
 
     if study.parts.is_empty()
@@ -546,31 +579,53 @@ fn snapped(point: XY) -> XY {
     xy(point.x.round(), point.y.round())
 }
 
-fn pick_contour(
+fn pick_edge(
     parts: &[Profile],
     camera: &Camera,
     pointer: Pos2,
-) -> Option<(usize, ProfileContour)> {
+) -> Option<(usize, ProfileContour, EntryPoint)> {
     let mut closest = None;
     let mut best_distance = 6.0_f32.powi(2);
     for (index, part) in parts.iter().enumerate().rev() {
         let project = |point| camera.project(part.transform(point));
         for (contour, ring) in part.outline.contours() {
-            for edge in ring.lines() {
+            for (edge_index, edge) in ring.lines().enumerate() {
                 if let Some([a, b]) = camera.segment(project(edge.start), project(edge.end)) {
                     let delta = b - a;
                     let fraction = (pointer - a).dot(delta) / delta.length_sq().max(f32::EPSILON);
-                    let distance = pointer.distance_sq(a + delta * fraction.clamp(0.0, 1.0));
+                    let on_screen = a + delta * fraction.clamp(0.0, 1.0);
+                    let distance = pointer.distance_sq(on_screen);
                     if distance < best_distance {
                         best_distance = distance;
-                        closest = Some((index, contour));
+                        closest = Some((index, contour, edge_index, edge, on_screen));
                     }
                 }
             }
         }
     }
-    if closest.is_some() {
-        return closest;
+    let (index, contour, edge_index, edge, on_screen) = closest?;
+    let local = parts[index].local_point(camera.world(on_screen)?);
+    let delta = edge.end - edge.start;
+    let from_start = local - edge.start;
+    let fraction =
+        (from_start.x * delta.x + from_start.y * delta.y) / (delta.x * delta.x + delta.y * delta.y);
+    fraction.is_finite().then_some((
+        index,
+        contour,
+        EntryPoint {
+            edge: edge_index,
+            fraction: fraction.clamp(0.0, 1.0),
+        },
+    ))
+}
+
+fn pick_contour(
+    parts: &[Profile],
+    camera: &Camera,
+    pointer: Pos2,
+) -> Option<(usize, ProfileContour)> {
+    if let Some((index, contour, _)) = pick_edge(parts, camera, pointer) {
+        return Some((index, contour));
     }
     let point = camera.world(pointer)?;
     for (index, part) in parts.iter().enumerate().rev() {
@@ -601,8 +656,10 @@ fn edit(
         let cancel = ui.input(|input| input.key_pressed(Key::Escape));
         if cancel {
             study.view.set_tool(Tool::Select);
-            if tool != Tool::CutContours {
+            if matches!(tool, Tool::Rectangle | Tool::Polygon) {
                 study.status = "Sheet drawing cancelled".into();
+            } else if tool.is_entry_points() {
+                study.status = "Select profiles".into();
             }
             return;
         }
@@ -614,6 +671,32 @@ fn edit(
         study.view.gesture = Gesture::None;
     }
     match tool {
+        Tool::EntryPoints { remove } => {
+            if (response.hovered() || clicked)
+                && let Some((index, contour, entry)) =
+                    pointer.and_then(|point| pick_edge(&study.parts, camera, point))
+            {
+                ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
+                if clicked {
+                    study.select(Some(index), false, false);
+                    let part = &mut study.parts[index];
+                    let changed = if remove {
+                        part.clear_entry(contour)
+                    } else {
+                        part.set_entry(contour, entry)
+                    };
+                    if changed {
+                        study.invalidate_toolpath();
+                    }
+                    study.status = match (remove, changed) {
+                        (true, true) => "Entry point removed",
+                        (true, false) => "This contour has no entry point",
+                        (false, _) => "Entry point set",
+                    }
+                    .into();
+                }
+            }
+        }
         Tool::CutContours => {
             if (response.hovered() || clicked)
                 && let Some((index, contour)) =
@@ -950,6 +1033,71 @@ mod tests {
                     show(ui, study, ViewMotion::default());
                 });
         })
+    }
+
+    #[test]
+    fn entry_clicks_replace_only_the_picked_contour_and_markers_stay_visible() {
+        let ctx = egui::Context::default();
+        let mut study = Study::new(1, "Study".into());
+        let outer = rectangle(xy(100.0, 60.0), xy(200.0, 140.0));
+        let hole = rectangle(xy(130.0, 80.0), xy(170.0, 120.0));
+        study.append(vec![Profile::new(
+            "Frame",
+            geo::Polygon::new(outer.exterior().clone(), vec![hole.exterior().clone()]),
+        )]);
+        study.view.set_tool(Tool::EntryPoints { remove: false });
+        let canvas = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+        viewport_frame(&ctx, &mut study, canvas, vec![]);
+        let click = |study: &mut Study, point| {
+            let pos = study.view.camera(canvas).screen(point).unwrap();
+            let press = |pressed| egui::Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            viewport_frame(
+                &ctx,
+                study,
+                canvas,
+                vec![egui::Event::PointerMoved(pos), press(true)],
+            );
+            viewport_frame(&ctx, study, canvas, vec![press(false)]);
+        };
+        click(&mut study, xy(115.0, 60.0));
+        click(&mut study, xy(130.0, 96.0));
+        click(&mut study, xy(187.0, 60.0));
+        let part = &study.parts[0];
+        assert_eq!(part.entry_count(), 2);
+        for (contour, entry) in part.entries() {
+            let point = part.transform(entry.point(part.outline.contour(contour)));
+            let target = match contour {
+                ProfileContour::Outside => xy(187.0, 60.0),
+                ProfileContour::Hole(0) => xy(130.0, 96.0),
+                _ => panic!("Unexpected contour"),
+            };
+            assert!((point.x - target.x).abs() < 0.001 && (point.y - target.y).abs() < 0.001);
+        }
+        study.view.set_tool(Tool::Select);
+        let output = viewport_frame(&ctx, &mut study, canvas, vec![]);
+        assert_eq!(
+            output
+                .shapes
+                .iter()
+                .filter(|shape| matches!(
+                    &shape.shape, Shape::Circle(circle) if circle.fill == ENTRY_POINT
+                ))
+                .count(),
+            2
+        );
+
+        study.view.set_tool(Tool::EntryPoints { remove: true });
+        click(&mut study, xy(130.0, 102.0));
+        let keys: Vec<_> = study.parts[0]
+            .entries()
+            .map(|(contour, _)| contour)
+            .collect();
+        assert_eq!(keys, [ProfileContour::Outside]);
     }
 
     #[test]

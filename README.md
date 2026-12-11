@@ -58,6 +58,8 @@ Enable **Lead-in** and **Lead-out** independently on the **Leads** tab. Both arc
 
 In the Toolpath Planner, choose **Toggle cuts** and click a hole or an outside edge to include or exclude the whole contour. Excluded contours are red. Press **Esc** to return to profile selection.
 
+Open **Entry points** in the ribbon and click an outside edge, hole, or slot to set where the torch joins that contour. A second click on the same contour moves its point. Use **Remove point** and click an edge to clear just that contour, or **Clear selected** to clear all points on the selected profiles. Points stay visible and follow profiles when moved, rotated, nested, or copied. The Toolpath Planner applies kerf compensation to these points and chooses its own entries for the other contours. If the selected point leaves too little room for the leads, move or remove it and recalculate.
+
 ## SolidCraft import endpoint
 
 While Nest & Cut is running, a local client can send `POST /api/studies/import` to `127.0.0.1:8766` with `Content-Type: application/json`. Use `--port PORT` to select another port.

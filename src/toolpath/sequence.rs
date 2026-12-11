@@ -8,7 +8,7 @@ use super::{
     neighbors::Graph,
     routing::{Departure, LoosePiece, Router, Waypoints},
 };
-use crate::geometry::{Outline, Profile, XY, xy};
+use crate::geometry::{Outline, Profile, ProfileContour, XY, xy};
 
 struct Contour {
     owner: usize,
@@ -140,7 +140,19 @@ pub(super) fn plan(
     for (owner, footprint) in footprints.iter().enumerate() {
         let mut part = Part::default();
         for (kind, ring) in footprint.rings() {
-            let starts = contour_starts(ring, &sheet.shape, footprints, owner, settings);
+            let contour_key = match kind {
+                ContourKind::Hole => ProfileContour::Hole(part.holes.len()),
+                ContourKind::Outside => ProfileContour::Outside,
+            };
+            let manual_entry = footprint.entries.get(&contour_key).copied();
+            let starts = contour_starts(
+                ring,
+                &sheet.shape,
+                footprints,
+                owner,
+                settings,
+                manual_entry,
+            );
             if starts.is_empty() {
                 let label = match kind {
                     ContourKind::Hole => "a hole",
@@ -161,6 +173,12 @@ pub(super) fn plan(
                     }
                     (false, false) => "No valid pierce point.",
                 };
+                if manual_entry.is_some() {
+                    return Err(format!(
+                        "{} · {label} · The selected entry does not fit the cut or leads. Move or remove it in Entry Points.",
+                        profiles[footprint.index].name
+                    ));
+                }
                 return Err(format!(
                     "{} · {label} · {reason}",
                     profiles[footprint.index].name
@@ -255,7 +273,15 @@ pub(super) fn plan(
             ContourKind::Hole => "a hole",
             ContourKind::Outside => "the outside contour",
         };
-        format!("{} · No complete toolpath found with clearance for {label}. Adjust the layout, leads, or XY clearance.", profiles[contour.part_index].name)
+        let advice = if footprints.iter().any(|part| !part.entries.is_empty()) {
+            "Check the selected entry points, layout, leads, and XY clearance."
+        } else {
+            "Adjust the layout, leads, or XY clearance."
+        };
+        format!(
+            "{} · No complete toolpath found with clearance for {label}. {advice}",
+            profiles[contour.part_index].name
+        )
     })
 }
 

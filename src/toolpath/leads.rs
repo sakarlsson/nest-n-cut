@@ -47,12 +47,23 @@ pub(super) struct Start {
 impl Start {
     pub fn contour_points<'a>(&self, ring: &'a LineString) -> impl Iterator<Item = XY> + 'a {
         let vertices = &ring.0[1..];
+        let mut previous = self
+            .lead_in
+            .as_ref()
+            .map_or(self.contour_end, |lead| lead.movement.end());
         vertices[self.edge..]
             .iter()
             .chain(&vertices[..self.edge])
             .take(self.contour_vertices)
             .copied()
             .chain(std::iter::once(self.contour_end))
+            .filter(move |&point| {
+                if point == previous {
+                    return false;
+                }
+                previous = point;
+                true
+            })
     }
 
     pub fn exit(&self) -> XY {
@@ -116,6 +127,7 @@ pub(super) fn contour_starts(
     footprints: &[CutProfile],
     owner: usize,
     settings: PlasmaSettings,
+    manual_entry: Option<XY>,
 ) -> Vec<Start> {
     let material = &footprints[owner].footprint.material;
     let other_rings: Vec<_> = footprints[owner]
@@ -130,6 +142,32 @@ pub(super) fn contour_starts(
         .collect();
     let mut candidates: Vec<_> = (0..edges.len()).filter(|&i| lengths[i] > 1e-8).collect();
     candidates.sort_by(|&a, &b| lengths[b].total_cmp(&lengths[a]));
+    let fixed = if let Some(point) = manual_entry {
+        let closest = candidates
+            .iter()
+            .map(|&index| {
+                let edge = edges[index];
+                let delta = edge.end - edge.start;
+                let from_start = point - edge.start;
+                let fraction = ((from_start.x * delta.x + from_start.y * delta.y)
+                    / lengths[index].powi(2))
+                .clamp(0.0, 1.0);
+                (
+                    index,
+                    fraction,
+                    distance(point, edge.start + delta * fraction),
+                )
+            })
+            .min_by(|a, b| a.2.total_cmp(&b.2));
+        let Some((index, fraction, _)) = closest.filter(|&(_, _, error)| error <= ARC_TOLERANCE)
+        else {
+            return Vec::new();
+        };
+        candidates.retain(|&candidate| candidate == index);
+        Some(fraction)
+    } else {
+        None
+    };
 
     let clear = |lead: &Lead, tangent_edge| {
         // The lead touches its own edge tangentially. Every other edge must stay clear.
@@ -166,12 +204,15 @@ pub(super) fn contour_starts(
         let length = lengths[index];
         let tangent = (edge.end - edge.start) / length;
         let intervals = ((length / 40.0).ceil() as usize).max(1) * 4;
-        let fractions = [0.5, 0.25, 0.75].into_iter().chain(
+        let automatic = [0.5, 0.25, 0.75].into_iter().chain(
             (1..intervals)
                 .filter(|i| i % (intervals / 4) != 0)
                 .map(|i| i as f64 / intervals as f64),
         );
-        for fraction in fractions {
+        for fraction in fixed
+            .into_iter()
+            .chain(automatic.filter(|_| fixed.is_none()))
+        {
             let from_vertex = length * fraction;
             let entry = edge.start + (edge.end - edge.start) * fraction;
             let mut pierce = entry;
