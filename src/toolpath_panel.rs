@@ -1,12 +1,13 @@
 use std::{ops::RangeInclusive, path::PathBuf};
 
-use eframe::egui::{self, Color32, DragValue, Rect, RichText, ScrollArea, Ui};
+use eframe::egui::{self, Color32, DragValue, Rect, RichText, Ui};
 
 use crate::{
-    app::{Icon, task_body, task_field, task_footer, task_inputs, task_panel, task_study_name},
+    app::Icon,
     cut_data::Material,
     settings,
     study::{PlasmaPreset, Study},
+    task_panel::{self, TaskAction, task_field, task_inputs, task_study_name},
     toolpath::{ContourKind, PlasmaSettings, Preset},
     viewport::{CUT, HIGH_RETRACT, LEAD_IN, LEAD_OUT, MUTED, SPACING_WARNING, TRAVEL, Tool},
 };
@@ -58,51 +59,42 @@ impl ToolpathPanel {
         if !self.open {
             return;
         }
-        let (header_close, (footer_close, calculate)) = task_panel(
+        let action = task_panel::show(
             ctx,
             canvas,
             "toolpath-task",
             "Toolpath Planner",
             Icon::Toolpath,
-            346.0,
-            |ui, body_height| {
-                ScrollArea::vertical()
-                    .max_height(body_height)
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| task_body(ui, |ui| self.contents(ui, study)));
+            |ui| {
+                self.contents(ui, study);
 
-                let validation = study.plasma.validate();
                 let busy = study.planning_toolpath();
                 let disabled_help = if study.parts.is_empty() {
-                    Some("Import profiles before calculating a toolpath")
+                    Some("Import profiles before calculating a toolpath".into())
                 } else if !study.parts.iter().any(|part| part.has_enabled_cuts()) {
-                    Some("Enable at least one contour before calculating a toolpath")
+                    Some("Enable at least one contour before calculating a toolpath".into())
                 } else if study.selecting_plasma_thickness() {
-                    Some("Select a thickness for the chosen material")
+                    Some("Select a thickness for the chosen material".into())
                 } else {
-                    validation
-                        .as_ref()
+                    study
+                        .plasma
+                        .validate()
                         .err()
-                        .map(String::as_str)
-                        .or(study.spacing_warning())
+                        .or_else(|| study.spacing_warning().map(str::to_owned))
                 };
-                task_footer(
-                    ui,
-                    "Calculate toolpath",
-                    !busy
-                        && study.nesting.is_none()
-                        && !study.parts.is_empty()
-                        && disabled_help.is_none(),
+                TaskAction {
+                    label: "Calculate toolpath",
+                    enabled: !busy && study.nesting.is_none() && disabled_help.is_none(),
                     disabled_help,
-                    busy.then_some("Calculating toolpath…"),
-                )
+                    busy: busy.then_some("Calculating toolpath…"),
+                }
             },
         );
-        self.open &= !(header_close || footer_close);
+        self.open &= !action.closed;
         if !self.open && study.view.tool == Tool::CutContours {
             study.view.set_tool(Tool::Select);
         }
-        if calculate {
+        if action.submitted {
             study.start_toolpath(ctx);
         }
     }
@@ -566,7 +558,7 @@ fn field(
     let help = setting.help();
     task_field(ui, help.label, Some(&|ui| help.show(ui)), |ui, width| {
         ui.add_sized(
-            [width, 30.0],
+            [width, ui.spacing().interact_size.y],
             DragValue::new(value)
                 .range(range)
                 .fixed_decimals(decimals)

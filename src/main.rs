@@ -9,6 +9,7 @@ mod settings;
 #[cfg(target_os = "linux")]
 mod spacemouse;
 mod study;
+mod task_panel;
 mod toolpath;
 mod toolpath_panel;
 mod viewport;
