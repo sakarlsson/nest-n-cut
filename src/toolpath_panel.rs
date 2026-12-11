@@ -196,7 +196,10 @@ impl ToolpathPanel {
                                 if ui
                                     .selectable_label(
                                         chosen.is_some_and(|current| std::ptr::eq(preset, current)),
-                                        format!("{} mm", preset.thickness_mm),
+                                        format!(
+                                            "{} mm · {}",
+                                            preset.thickness_mm, preset.consumables
+                                        ),
                                     )
                                     .clicked()
                                 {

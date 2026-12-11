@@ -1411,7 +1411,7 @@ mod tests {
         click_label(&mut app, "Stainless steel");
         assert_eq!(app.studies[0].plasma.cut_speed, 3285.0);
         click_label(&mut app, "3 mm");
-        click_label(&mut app, "0.5 mm");
+        click_label(&mut app, "0.5 mm · FineCut");
         let settings = app.studies[0].plasma;
         assert_eq!(settings.cut_speed, 8250.0);
         assert_eq!(settings.kerf_width, 0.6);
@@ -1427,7 +1427,7 @@ mod tests {
         click_label(&mut app, "Calculate toolpath");
         assert!(!app.studies[0].planning_toolpath());
         click_label(&mut app, "Select thickness");
-        click_label(&mut app, "10 mm");
+        click_label(&mut app, "10 mm · Shielded");
         let study = &mut app.studies[0];
         assert!(!study.selecting_plasma_thickness());
         assert_eq!(study.plasma.cut_speed, 860.0);

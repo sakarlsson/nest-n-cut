@@ -145,7 +145,7 @@ pub(super) fn preset(ui: &mut Ui) {
 pub(super) fn cut_chart(ui: &mut Ui) {
     paragraph(
         ui,
-        "Choose a material and thickness to apply the best-quality settings from the Hypertherm Powermax45 Duramax cut charts. The list includes metric thicknesses with pierce settings.",
+        "Choose a material and thickness to apply the pierce-start settings from Hypertherm’s Powermax45 Duramax guide (810050). The thickness menu shows the consumables for each preset.",
     );
 }
 
