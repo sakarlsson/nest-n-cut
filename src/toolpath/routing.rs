@@ -72,6 +72,9 @@ impl LoosePiece {
     }
 
     fn allows_departure(&self, line: Line, outward: XY) -> bool {
+        if !self.keepout.intersects(&Point::from(line.start)) {
+            return !self.blocks(line, line.bounding_rect());
+        }
         let delta = line.end - line.start;
         if delta.x * outward.x + delta.y * outward.y <= EPSILON
             || self.region.intersects(&Point::from(line.end))

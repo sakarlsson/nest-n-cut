@@ -23,7 +23,8 @@ struct Contour {
 
 impl Contour {
     fn outward(&self, start: &Start) -> XY {
-        let edge = self.ring.0[start.edge + 1] - self.ring.0[start.edge];
+        let edge_index = (start.edge + start.contour_vertices) % (self.ring.0.len() - 1);
+        let edge = self.ring.0[edge_index + 1] - self.ring.0[edge_index];
         let exterior_normal = match self.kind {
             ContourKind::Outside => xy(-edge.y, edge.x),
             ContourKind::Hole => xy(edge.y, -edge.x),
@@ -32,21 +33,24 @@ impl Contour {
     }
 
     fn cut(&self, start: &Start) -> ContourCut {
-        let vertices = &self.ring.0[1..];
-        let contour = vertices[start.edge..]
-            .iter()
-            .chain(&vertices[..start.edge])
-            .copied()
-            .chain(std::iter::once(start.lead_in.end()))
+        let contour = start
+            .contour_points(&self.ring)
             .map(|to| Segment::Line { to })
             .collect();
         ContourCut {
             part_index: self.part_index,
             kind: self.kind,
             pierce: start.pierce,
-            lead_in: start.lead_in,
+            lead_in: start.lead_in.as_ref().map(|lead| lead.movement),
             contour,
+            lead_out: start.lead_out.as_ref().map(|lead| lead.movement),
         }
+    }
+
+    fn released_piece(&self, start: usize, clearance: f64) -> &LoosePiece {
+        self.starts[start]
+            .released_piece(&self.ring, clearance)
+            .unwrap_or(&self.loose)
     }
 }
 
@@ -134,8 +138,23 @@ pub(super) fn plan(
                     ContourKind::Hole => "a hole",
                     ContourKind::Outside => "the outside contour",
                 };
+                let reason = match (settings.lead_in_enabled, settings.lead_out_enabled) {
+                    (true, true) if settings.lead_out_early > 0.0 => {
+                        "No clear lead-out crossing. Reduce Early end, adjust the lead arcs, or move the profile."
+                    }
+                    (true, true) => {
+                        "No room for the leads. Adjust their radius or angle, or move the profile."
+                    }
+                    (true, false) => {
+                        "No room for the lead-in. Adjust its radius or angle, or move the profile."
+                    }
+                    (false, true) => {
+                        "No room for the lead-out. Adjust its radius or angle, or move the profile."
+                    }
+                    (false, false) => "No valid pierce point.",
+                };
                 return Err(format!(
-                    "{} · No room for the lead-in on {label}. Try a smaller radius or angle, or adjust the layout.",
+                    "{} · {label} · {reason}",
                     profiles[footprint.index].name
                 ));
             }
@@ -228,7 +247,7 @@ pub(super) fn plan(
             ContourKind::Hole => "a hole",
             ContourKind::Outside => "the outside contour",
         };
-        format!("{} · No complete toolpath found with clearance for {label}. Adjust the layout, lead-in, or XY clearance.", profiles[contour.part_index].name)
+        format!("{} · No complete toolpath found with clearance for {label}. Adjust the layout, leads, or XY clearance.", profiles[contour.part_index].name)
     })
 }
 
@@ -326,13 +345,15 @@ fn materialize(
             let exit = &latest.starts[previous.start];
             let earlier = steps[..index - 1]
                 .iter()
-                .map(|step| &contours[step.contour].loose)
+                .map(|step| {
+                    contours[step.contour].released_piece(step.start, settings.xy_clearance)
+                })
                 .collect();
             travel = Router::new(
                 stock,
                 earlier,
-                &latest.loose,
-                exit.lead_in.end(),
+                latest.released_piece(previous.start, settings.xy_clearance),
+                exit.exit(),
                 latest.outward(exit),
                 Waypoints::Detailed,
             )
@@ -484,7 +505,7 @@ struct Choice {
 }
 
 fn estimate_departure(contour: &Contour, start: &Start, destination: Rect) -> f64 {
-    let exit = start.lead_in.end();
+    let exit = start.exit();
     let closest = xy(
         exit.x.clamp(destination.min().x, destination.max().x),
         exit.y.clamp(destination.min().y, destination.max().y),
@@ -521,17 +542,16 @@ fn search(
     }];
     for _ in contours {
         let mut choices = Vec::new();
-        let mut routers = Vec::new();
+        let mut routes = Vec::new();
         let mut blocked_contour = None;
         for (parent, state) in beam.iter().enumerate() {
             let last = state.step.as_deref();
-            let released: Vec<_> = state
-                .done
-                .iter()
-                .zip(contours)
-                .filter_map(|(&done, contour)| done.then_some(&contour.loose))
+            let released: Vec<_> = std::iter::successors(last, |step| step.previous.as_deref())
+                .map(|step| {
+                    contours[step.contour].released_piece(step.start, settings.xy_clearance)
+                })
                 .collect();
-            let exit = last.map(|last| contours[last.contour].starts[last.start].lead_in.end());
+            let exit = last.map(|last| contours[last.contour].starts[last.start].exit());
             let previous = last.map(|last| contours[last.contour].owner);
             for index in state.eligible(parts, order, previous) {
                 blocked_contour.get_or_insert(index);
@@ -601,10 +621,9 @@ fn search(
                         .flatten()
                 });
                 for (start, candidate) in contour.starts.iter().enumerate() {
-                    // Closing any contour returns to its entry. Budget for
-                    // departure before pruning alternative entry points.
+                    // Budget for departure before pruning alternative starts.
                     let estimate = if terminal.is_some() {
-                        let exit = candidate.lead_in.end();
+                        let exit = candidate.exit();
                         let outward = contour.outward(candidate);
                         terminal_pierces
                             .iter()
@@ -650,21 +669,18 @@ fn search(
                     });
                 }
             }
-            routers.push(last.map(|last| {
+            let router = last.map(|last| {
                 let contour = &contours[last.contour];
-                let earlier = released
-                    .into_iter()
-                    .filter(|other| !std::ptr::eq(*other, &contour.loose))
-                    .collect();
                 Router::new(
                     stock,
-                    earlier,
-                    &contour.loose,
+                    released[1..].to_vec(),
+                    released[0],
                     exit.unwrap(),
                     contour.outward(&contour.starts[last.start]),
                     waypoints,
                 )
-            }));
+            });
+            routes.push((router, released));
         }
         choices.sort_by(|a, b| {
             a.lower_bound
@@ -679,12 +695,13 @@ fn search(
             let parent = &beam[choice.parent];
             let contour = &contours[choice.contour];
             let candidate = &contour.starts[choice.start];
-            if parent.done.iter().zip(contours).any(|(&done, released)| {
-                done && released.loose.blocks_cut(
-                    &candidate.arc,
-                    candidate.arc_bounds,
-                    ARC_TOLERANCE,
-                )
+            let (router, released) = &mut routes[choice.parent];
+            if released.iter().any(|piece| {
+                candidate
+                    .lead_in
+                    .iter()
+                    .chain(&candidate.lead_out)
+                    .any(|lead| piece.blocks_cut(&lead.path, lead.bounds, ARC_TOLERANCE))
             }) {
                 continue;
             }
@@ -702,7 +719,7 @@ fn search(
             {
                 continue;
             }
-            let travel = routers[choice.parent]
+            let travel = router
                 .as_mut()
                 .map(|router| router.route(candidate.pierce, settings.resolved_high_retract()));
             // A graph order is an optional shortcut. If it needs a high

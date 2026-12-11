@@ -8,7 +8,7 @@ use crate::{
     settings,
     study::{PlasmaPreset, Study},
     toolpath::{ContourKind, PlasmaSettings, Preset},
-    viewport::{CUT, HIGH_RETRACT, LEAD_IN, MUTED, SPACING_WARNING, TRAVEL, Tool},
+    viewport::{CUT, HIGH_RETRACT, LEAD_IN, LEAD_OUT, MUTED, SPACING_WARNING, TRAVEL, Tool},
 };
 
 mod help;
@@ -28,7 +28,7 @@ pub struct ToolpathPanel {
 enum SettingsTab {
     #[default]
     Cut,
-    LeadIn,
+    Leads,
     Piercing,
     Travel,
 }
@@ -140,7 +140,7 @@ impl ToolpathPanel {
             let width = (ui.available_width() - 3.0 * ui.spacing().item_spacing.x) / 4.0;
             for (tab, label) in [
                 (SettingsTab::Cut, "Cut"),
-                (SettingsTab::LeadIn, "Lead-in"),
+                (SettingsTab::Leads, "Leads"),
                 (SettingsTab::Piercing, "Piercing"),
                 (SettingsTab::Travel, "Travel"),
             ] {
@@ -355,7 +355,17 @@ impl ToolpathPanel {
             ));
             ui.horizontal_wrapped(|ui| {
                 ui.colored_label(CUT, "● Cut");
-                ui.colored_label(LEAD_IN, "● Pierce / lead-in");
+                ui.colored_label(
+                    LEAD_IN,
+                    if path.settings.lead_in_enabled {
+                        "● Pierce / lead-in"
+                    } else {
+                        "● Pierce"
+                    },
+                );
+                if path.settings.lead_out_enabled {
+                    ui.colored_label(LEAD_OUT, "● Lead-out");
+                }
                 ui.colored_label(TRAVEL, "┄ Travel");
                 if path.high_retract_count > 0 {
                     ui.colored_label(HIGH_RETRACT, "┄ High retract");
@@ -417,31 +427,69 @@ fn task_settings(ui: &mut Ui, tab: SettingsTab, settings: &mut PlasmaSettings) -
                 2,
             );
         }
-        SettingsTab::LeadIn => {
-            edited |= field(
-                ui,
-                Setting::LeadInSpeed,
-                &mut settings.lead_in_speed,
-                1.0..=100_000.0,
-                " mm/min",
-                0,
-            );
-            edited |= field(
-                ui,
-                Setting::LeadInRadius,
-                &mut settings.lead_in_radius,
-                0.01..=1000.0,
-                " mm",
-                2,
-            );
-            edited |= field(
-                ui,
-                Setting::LeadInAngle,
-                &mut settings.lead_in_angle,
-                1.0..=359.0,
-                "°",
-                1,
-            );
+        SettingsTab::Leads => {
+            ui.horizontal(|ui| {
+                edited |= ui.checkbox(&mut settings.lead_in_enabled, "Lead-in")
+                    .on_hover_text("Pierce in the waste and arc onto the contour. Turn off to pierce directly on the contour.")
+                    .changed();
+                edited |= ui.checkbox(&mut settings.lead_out_enabled, "Lead-out").changed();
+            });
+            if settings.lead_in_enabled && settings.lead_out_enabled {
+                edited |= field(
+                    ui,
+                    Setting::LeadOutEarly,
+                    &mut settings.lead_out_early,
+                    0.0..=1000.0,
+                    " mm",
+                    2,
+                );
+            }
+            if settings.lead_in_enabled || settings.lead_out_enabled {
+                edited |= field(
+                    ui,
+                    Setting::LeadSpeed,
+                    &mut settings.lead_speed,
+                    1.0..=100_000.0,
+                    " mm/min",
+                    0,
+                );
+            }
+            if settings.lead_in_enabled {
+                edited |= field(
+                    ui,
+                    Setting::LeadInRadius,
+                    &mut settings.lead_in_radius,
+                    0.01..=1000.0,
+                    " mm",
+                    2,
+                );
+                edited |= field(
+                    ui,
+                    Setting::LeadInAngle,
+                    &mut settings.lead_in_angle,
+                    1.0..=359.0,
+                    "°",
+                    1,
+                );
+            }
+            if settings.lead_out_enabled {
+                edited |= field(
+                    ui,
+                    Setting::LeadOutRadius,
+                    &mut settings.lead_out_radius,
+                    0.01..=1000.0,
+                    " mm",
+                    2,
+                );
+                edited |= field(
+                    ui,
+                    Setting::LeadOutAngle,
+                    &mut settings.lead_out_angle,
+                    1.0..=180.0,
+                    "°",
+                    1,
+                );
+            }
         }
         SettingsTab::Piercing => {
             edited |= field(

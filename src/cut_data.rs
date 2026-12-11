@@ -56,7 +56,7 @@ impl CutPreset {
             cutting_height: self.cutting_height,
             pierce_height: self.pierce_height,
             pierce_delay: self.pierce_delay,
-            lead_in_speed: PlasmaSettings::default().lead_in_speed.min(self.cut_speed),
+            lead_speed: PlasmaSettings::default().lead_speed.min(self.cut_speed),
             ..base
         }
     }

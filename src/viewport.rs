@@ -18,6 +18,7 @@ pub const ACCENT: Color32 = Color32::from_rgb(89, 187, 241);
 pub const MUTED: Color32 = Color32::from_rgb(153, 170, 190);
 pub const CUT: Color32 = Color32::from_rgb(105, 235, 181);
 pub const LEAD_IN: Color32 = Color32::from_rgb(255, 190, 96);
+pub const LEAD_OUT: Color32 = Color32::from_rgb(190, 163, 255);
 pub const TRAVEL: Color32 = Color32::from_rgb(147, 168, 206);
 pub const HIGH_RETRACT: Color32 = Color32::from_rgb(239, 140, 199);
 pub const SPACING_WARNING: Color32 = Color32::from_rgb(255, 155, 110);
@@ -453,7 +454,8 @@ pub(crate) fn show(ui: &mut Ui, study: &mut Study, motion: ViewMotion) -> Option
 fn paint_toolpath(painter: &Painter, camera: &Camera, path: &Toolpath) {
     let cut_stroke = Stroke::new(1.8_f32, CUT);
     let entry_stroke = Stroke::new(2.0_f32, LEAD_IN);
-    for traverse in &path.traverses {
+    let exit_stroke = Stroke::new(2.0_f32, LEAD_OUT);
+    for (cut, traverse) in path.cuts.iter().zip(&path.traverses) {
         let height = traverse.mode.height(path.settings);
         let stroke = match traverse.mode {
             TravelMode::Normal => Stroke::new(1.0_f32, TRAVEL),
@@ -473,7 +475,7 @@ fn paint_toolpath(painter: &Painter, camera: &Camera, path: &Toolpath) {
         for pair in traverse.points.windows(2) {
             dashed(pair[0], height, pair[1], height);
         }
-        let exit = traverse.points[0];
+        let exit = cut.exit();
         let pierce = *traverse.points.last().unwrap();
         dashed(exit, path.settings.cutting_height, exit, height);
         dashed(pierce, height, pierce, path.settings.pierce_height);
@@ -488,8 +490,12 @@ fn paint_toolpath(painter: &Painter, camera: &Camera, path: &Toolpath) {
 
         let mut from = cut.pierce;
         let tolerance = (0.25 / camera.scale).min(ARC_TOLERANCE);
-        for (movement, stroke) in std::iter::once((&cut.lead_in, entry_stroke))
+        for (movement, stroke) in cut
+            .lead_in
+            .iter()
+            .map(|movement| (movement, entry_stroke))
             .chain(cut.contour.iter().map(|movement| (movement, cut_stroke)))
+            .chain(cut.lead_out.iter().map(|movement| (movement, exit_stroke)))
         {
             for to in movement.points(from, tolerance) {
                 if let Some(points) = camera.segment(
@@ -1022,6 +1028,7 @@ mod tests {
         ];
         let settings = PlasmaSettings {
             travel_retract_height: Some(12.0),
+            lead_out_enabled: true,
             ..Default::default()
         };
         let path = plan(&sheet, &parts, settings).unwrap();
@@ -1045,6 +1052,10 @@ mod tests {
             },
         );
         let exit = travel.points[0];
+        assert_eq!(exit, path.cuts[0].lead_out.unwrap().end());
+        assert!(output.shapes.iter().any(|shape| matches!(
+            &shape.shape, Shape::LineSegment { stroke, .. } if stroke.color == LEAD_OUT
+        )));
         let pierce = *travel.points.last().unwrap();
         let painted_starts = output
             .shapes

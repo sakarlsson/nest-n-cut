@@ -9,9 +9,12 @@ pub(super) enum Setting {
     KerfWidth,
     CutSpeed,
     CuttingHeight,
-    LeadInSpeed,
+    LeadSpeed,
     LeadInRadius,
     LeadInAngle,
+    LeadOutRadius,
+    LeadOutAngle,
+    LeadOutEarly,
     PierceDelay,
     PierceHeight,
     TouchCalibration,
@@ -45,7 +48,7 @@ impl Setting {
             ),
             Self::CutSpeed => (
                 "Cut speed",
-                "Feed rate in mm/min along the cut contour. The planner switches to this speed where the lead-in joins the contour.",
+                "Feed rate in mm/min along the contour. The lead-in and lead-out use their shared Lead speed.",
                 None,
             ),
             Self::CuttingHeight => (
@@ -53,9 +56,9 @@ impl Setting {
                 "Height of the torch above the sheet during the lead-in and contour cut. After piercing, the torch descends to this height before moving in XY.",
                 Some(Diagram::TorchHeight { pierce: false }),
             ),
-            Self::LeadInSpeed => (
-                "Lead-in speed",
-                "Feed rate in mm/min along the arc from the pierce point to the contour. Use a value at or below cut speed.",
+            Self::LeadSpeed => (
+                "Lead speed",
+                "Feed rate in mm/min for both the lead-in and lead-out arcs. Use a value at or below cut speed.",
                 Some(Diagram::LeadIn(self)),
             ),
             Self::LeadInRadius => (
@@ -67,6 +70,21 @@ impl Setting {
                 "Lead-in angle",
                 "Angle swept along the lead-in arc from the pierce point to the contour. Increasing it makes the arc longer and changes where the pierce lands in the waste.",
                 Some(Diagram::LeadIn(self)),
+            ),
+            Self::LeadOutRadius => (
+                "Lead-out radius",
+                "Radius of the arc that leaves the contour tangentially and curves into the waste.",
+                None,
+            ),
+            Self::LeadOutAngle => (
+                "Lead-out angle",
+                "Angle swept into the waste. With Early end, this is the maximum sweep. The torch continues up to 0.25 mm past the crossing.",
+                None,
+            ),
+            Self::LeadOutEarly => (
+                "Early end",
+                "Distance before the lead-in join where the contour cut ends and the lead-out begins. Use 0 mm to complete the contour first. With both leads enabled, a positive value requires the lead-out arc to cross the lead-in in the waste.",
+                None,
             ),
             Self::PierceDelay => (
                 "Pierce delay",

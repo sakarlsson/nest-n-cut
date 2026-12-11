@@ -130,6 +130,12 @@ mod tests {
         let values = PlasmaSettings {
             kerf_width: 1.8,
             touch_calibration: -0.15,
+            lead_in_enabled: false,
+            lead_speed: 1730.0,
+            lead_out_enabled: true,
+            lead_out_radius: 2.0,
+            lead_out_angle: 45.0,
+            lead_out_early: 0.5,
             xy_clearance: 2.5,
             travel_retract_height: Some(11.0),
             high_retract_height: Some(33.0),
@@ -150,13 +156,28 @@ mod tests {
 
         let mut legacy = serde_json::to_value(&presets).unwrap();
         let settings = legacy[0]["settings"].as_object_mut().unwrap();
+        let speed = settings.remove("lead_speed").unwrap();
+        settings.insert("lead_in_speed".into(), speed);
         settings.remove("xy_clearance");
         settings.remove("travel_retract_height");
         settings.remove("high_retract_height");
+        for key in [
+            "lead_in_enabled",
+            "lead_out_enabled",
+            "lead_out_radius",
+            "lead_out_angle",
+            "lead_out_early",
+        ] {
+            settings.remove(key);
+        }
         fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
         let old = load_presets(&path).unwrap()[0].settings;
         assert_eq!(old.xy_clearance, 6.0);
         assert_eq!(old.resolved_travel_retract(), 7.3);
+        assert_eq!(old.lead_speed, 1730.0);
+        assert!(old.lead_in_enabled);
+        assert!(!old.lead_out_enabled);
+        assert_eq!(old.lead_out_early, 0.0);
 
         let settings = legacy[0]["settings"].as_object_mut().unwrap();
         settings.insert("pierce_height".into(), 90.0.into());

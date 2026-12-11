@@ -1540,7 +1540,7 @@ mod tests {
         assert!(visible_label(&moved, "High retract").is_none());
         assert!(visible_label(&moved, "Kerf width").is_some());
         for (tab, field) in [
-            ("Lead-in", "Lead-in radius"),
+            ("Leads", "Lead-in radius"),
             ("Piercing", "Pierce height"),
             ("Travel", "Travel retract"),
         ] {
@@ -1605,7 +1605,7 @@ mod tests {
         let study = &mut app.studies[0];
         assert!(!study.selecting_plasma_thickness());
         assert_eq!(study.plasma.cut_speed, 860.0);
-        assert_eq!(study.plasma.lead_in_speed, 860.0);
+        assert_eq!(study.plasma.lead_speed, 860.0);
         study.parts.clear();
         study.append(vec![Profile::new(
             "Rectangle",
@@ -1624,6 +1624,20 @@ mod tests {
             assert!(std::time::Instant::now() < deadline, "{}", study.status);
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
+        click_label(&mut app, "Leads");
+        click_label(&mut app, "Lead-in");
+        assert!(!app.studies[0].plasma.lead_in_enabled);
+        click_label(&mut app, "Lead-out");
+        assert!(app.studies[0].plasma.lead_out_enabled);
+        assert!(visible_label(&frame(&mut app, vec![]), "Lead speed").is_some());
+        assert!(visible_label(&frame(&mut app, vec![]), "Lead-out radius").is_some());
+        assert!(visible_label(&frame(&mut app, vec![]), "Early end").is_none());
+        click_label(&mut app, "Lead-in");
+        assert!(app.studies[0].plasma.lead_in_enabled);
+        assert!(visible_label(&frame(&mut app, vec![]), "Early end").is_some());
+        click_label(&mut app, "Lead-out");
+        assert!(!app.studies[0].plasma.lead_out_enabled);
+        assert!(app.studies[0].toolpath.is_none());
         click_label(&mut app, "Toggle cuts");
         assert!(app.studies[0].view.tool == Tool::CutContours);
         click_label(&mut app, "Close");

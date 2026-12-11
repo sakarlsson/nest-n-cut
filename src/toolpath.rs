@@ -1,18 +1,33 @@
 use std::collections::BTreeSet;
 
 use geo::{
-    BoundingRect, Buffer, Distance, Euclidean, Intersects, Line, LineString, MapCoords, Orient,
-    Point, Polygon, Rect, Relate, Validation, orient::Direction,
+    BoundingRect, Buffer, Distance, Euclidean, Intersects, LineString, MapCoords, Orient, Polygon,
+    Rect, Relate, Validation, orient::Direction,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::geometry::{DEFAULT_NOZZLE_DIAMETER, Outline, Profile, ProfileContour, XY, rotate, xy};
 
+mod leads;
 mod neighbors;
 mod routing;
 mod sequence;
 
+use leads::{Start, contour_starts};
+
 pub const ARC_TOLERANCE: f64 = 0.01;
+
+fn default_lead_in_enabled() -> bool {
+    true
+}
+
+fn default_lead_out_radius() -> f64 {
+    1.5
+}
+
+fn default_lead_out_angle() -> f64 {
+    90.0
+}
 
 fn default_xy_clearance() -> f64 {
     DEFAULT_NOZZLE_DIAMETER / 2.0
@@ -22,9 +37,20 @@ fn default_xy_clearance() -> f64 {
 pub struct PlasmaSettings {
     pub kerf_width: f64,
     pub cut_speed: f64,
-    pub lead_in_speed: f64,
+    #[serde(default = "default_lead_in_enabled")]
+    pub lead_in_enabled: bool,
+    #[serde(alias = "lead_in_speed")]
+    pub lead_speed: f64,
     pub lead_in_radius: f64,
     pub lead_in_angle: f64,
+    #[serde(default)]
+    pub lead_out_enabled: bool,
+    #[serde(default = "default_lead_out_radius")]
+    pub lead_out_radius: f64,
+    #[serde(default = "default_lead_out_angle")]
+    pub lead_out_angle: f64,
+    #[serde(default)]
+    pub lead_out_early: f64,
     pub pierce_delay: f64,
     pub pierce_height: f64,
     pub touch_calibration: f64,
@@ -42,9 +68,14 @@ impl Default for PlasmaSettings {
         Self {
             kerf_width: 1.4,
             cut_speed: 3000.0,
-            lead_in_speed: 2000.0,
+            lead_in_enabled: default_lead_in_enabled(),
+            lead_speed: 2000.0,
             lead_in_radius: 1.5,
             lead_in_angle: 120.0,
+            lead_out_enabled: false,
+            lead_out_radius: default_lead_out_radius(),
+            lead_out_angle: default_lead_out_angle(),
+            lead_out_early: 0.0,
             pierce_delay: 0.4,
             pierce_height: 3.8,
             touch_calibration: -0.2,
@@ -80,9 +111,12 @@ impl PlasmaSettings {
         for (value, range, label) in [
             (self.kerf_width, 0.0..=50.0, "Kerf width"),
             (self.cut_speed, 1.0..=100_000.0, "Cut speed"),
-            (self.lead_in_speed, 1.0..=100_000.0, "Lead-in speed"),
+            (self.lead_speed, 1.0..=100_000.0, "Lead speed"),
             (self.lead_in_radius, 0.01..=1000.0, "Lead-in radius"),
             (self.lead_in_angle, 1.0..=359.0, "Lead-in angle"),
+            (self.lead_out_radius, 0.01..=1000.0, "Lead-out radius"),
+            (self.lead_out_angle, 1.0..=180.0, "Lead-out angle"),
+            (self.lead_out_early, 0.0..=1000.0, "Early end"),
             (self.pierce_delay, 0.0..=60.0, "Pierce delay"),
             (self.pierce_height, 0.0..=100.0, "Pierce height"),
             (self.touch_calibration, -100.0..=100.0, "Touch calibration"),
@@ -103,8 +137,8 @@ impl PlasmaSettings {
                 ));
             }
         }
-        if self.lead_in_speed > self.cut_speed {
-            return Err("Lead-in speed must be at or below cut speed".into());
+        if (self.lead_in_enabled || self.lead_out_enabled) && self.lead_speed > self.cut_speed {
+            return Err("Lead speed must be at or below cut speed".into());
         }
         if self.pierce_height < self.cutting_height {
             return Err("Pierce height must be at or above cutting height".into());
@@ -168,14 +202,27 @@ pub enum ContourKind {
     Outside,
 }
 
-/// A single probe, pierce and closed cut. The torch is turned off at closure.
+/// A single probe, pierce and cut. The torch is turned off after the last segment.
 #[derive(Debug)]
 pub struct ContourCut {
     pub part_index: usize,
     pub kind: ContourKind,
     pub pierce: XY,
-    pub lead_in: Segment,
+    pub lead_in: Option<Segment>,
     pub contour: Vec<Segment>,
+    pub lead_out: Option<Segment>,
+}
+
+impl ContourCut {
+    pub fn entry(&self) -> XY {
+        self.lead_in.map_or(self.pierce, Segment::end)
+    }
+
+    pub fn exit(&self) -> XY {
+        self.lead_out
+            .or_else(|| self.contour.last().copied())
+            .map_or(self.entry(), Segment::end)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -436,102 +483,6 @@ fn compensated(nominal: Polygon, offset: f64) -> Result<Polygon, String> {
     Ok(material.orient(Direction::Reversed))
 }
 
-#[derive(Debug)]
-struct Start {
-    edge: usize,
-    pierce: XY,
-    lead_in: Segment,
-    arc: LineString,
-    arc_bounds: Rect,
-}
-
-fn contour_starts(
-    ring: &LineString,
-    sheet: &Polygon,
-    footprints: &[CutProfile],
-    owner: usize,
-    settings: PlasmaSettings,
-) -> Vec<Start> {
-    let material = &footprints[owner].footprint.material;
-    let other_rings: Vec<_> = footprints[owner]
-        .rings()
-        .map(|(_, ring)| ring)
-        .filter(|candidate| !std::ptr::eq(*candidate, ring))
-        .collect();
-    let edges: Vec<Line> = ring.lines().collect();
-    let mut candidates: Vec<_> = edges
-        .iter()
-        .enumerate()
-        .filter_map(|(index, edge)| {
-            let delta = edge.end - edge.start;
-            let length = delta.x.hypot(delta.y);
-            (length > 1e-8).then_some((index, length))
-        })
-        .collect();
-    candidates.sort_by(|(_, a), (_, b)| b.total_cmp(a));
-
-    let mut starts = Vec::new();
-    for (index, length) in candidates {
-        let edge = edges[index];
-        let tangent = (edge.end - edge.start) / length;
-        let left = xy(-tangent.y, tangent.x);
-        let intervals = ((length / 40.0).ceil() as usize).max(1) * 4;
-        let fractions = [0.5, 0.25, 0.75].into_iter().chain(
-            (1..intervals)
-                .filter(|i| i % (intervals / 4) != 0)
-                .map(|i| i as f64 / intervals as f64),
-        );
-        for fraction in fractions {
-            let entry = edge.start + (edge.end - edge.start) * fraction;
-            let center = entry + left * settings.lead_in_radius;
-            let pierce = center + rotate(entry - center, -settings.lead_in_angle);
-            let lead_in = Segment::Arc {
-                to: entry,
-                center,
-                sweep: settings.lead_in_angle,
-            };
-            if material.intersects(&Point::from(pierce)) {
-                continue;
-            }
-            let arc = LineString::new(
-                std::iter::once(pierce)
-                    .chain(lead_in.points(pierce, ARC_TOLERANCE))
-                    .collect(),
-            );
-            let arc_bounds = arc.bounding_rect().expect("nonempty lead-in");
-            // The chosen edge is tangent to the lead-in at its endpoint. The remaining
-            // edges must stay clear, including the other rings of the same part.
-            if edges
-                .iter()
-                .enumerate()
-                .any(|(i, edge)| i != index && arc.intersects(edge))
-                || other_rings.iter().any(|ring| arc.intersects(*ring))
-                || footprints.iter().enumerate().any(|(i, other)| {
-                    i != owner
-                        && arc_bounds.intersects(&other.footprint.bounds)
-                        && if other.outside {
-                            arc.intersects(&other.footprint.material)
-                        } else {
-                            other.rings().any(|(_, ring)| arc.intersects(ring))
-                        }
-                })
-                || !sheet.relate(&arc).is_covers()
-            {
-                continue;
-            }
-
-            starts.push(Start {
-                edge: index,
-                pierce,
-                lead_in,
-                arc,
-                arc_bounds,
-            });
-        }
-    }
-    starts
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -540,7 +491,7 @@ mod tests {
         import::dxf_profiles,
         nesting::{NestSettings, nest},
     };
-    use geo::Area;
+    use geo::{Area, Point};
 
     fn sheet(size: f64) -> Outline {
         Outline::new(rectangle(xy(0.0, 0.0), xy(size, size)))
@@ -559,11 +510,11 @@ mod tests {
             [ContourKind::Hole, ContourKind::Hole, ContourKind::Outside],
         );
         for cut in &path.cuts {
-            let Segment::Arc {
+            let Some(Segment::Arc {
                 to: entry,
                 center,
                 sweep,
-            } = cut.lead_in
+            }) = cut.lead_in
             else {
                 panic!("Expected an arc lead-in");
             };
@@ -591,6 +542,118 @@ mod tests {
                 cut.kind == ContourKind::Hole
             );
         }
+    }
+
+    #[test]
+    fn lead_toggles_work_independently_and_normal_lead_out_starts_at_closure() {
+        let stock = sheet(100.0);
+        let part = Profile::new("Square", rectangle(xy(20.0, 20.0), xy(60.0, 60.0)));
+        for (lead_in_enabled, lead_out_enabled) in
+            [(false, false), (false, true), (true, false), (true, true)]
+        {
+            let settings = PlasmaSettings {
+                lead_in_enabled,
+                lead_out_enabled,
+                // Early end is inactive unless both leads are on.
+                lead_out_early: if lead_in_enabled { 0.0 } else { 0.5 },
+                ..Default::default()
+            };
+            let faster_lead = PlasmaSettings {
+                lead_speed: settings.cut_speed + 1.0,
+                ..settings
+            };
+            assert_eq!(
+                faster_lead.validate().is_err(),
+                lead_in_enabled || lead_out_enabled
+            );
+            let path = plan(&stock, std::slice::from_ref(&part), settings).unwrap();
+            let cut = &path.cuts[0];
+            assert_eq!(cut.lead_in.is_some(), lead_in_enabled);
+            assert_eq!(cut.lead_out.is_some(), lead_out_enabled);
+            assert_eq!(cut.entry() == cut.pierce, !lead_in_enabled);
+            assert_eq!(cut.contour.last().unwrap().end(), cut.entry());
+            assert_eq!(cut.exit() != cut.entry(), lead_out_enabled);
+        }
+    }
+
+    #[test]
+    fn early_lead_out_crosses_lead_in_for_outside_and_round_hole() {
+        let stock = sheet(140.0);
+        let outer = rectangle(xy(15.0, 20.0), xy(70.0, 70.0));
+        let hole = Polygon::new(
+            LineString::new(
+                (0..180)
+                    .map(|i| xy(42.0, 45.0) + rotate(xy(10.0, 0.0), f64::from(i) * 2.0))
+                    .collect(),
+            ),
+            vec![],
+        );
+        let part = Profile::new(
+            "Frame",
+            Polygon::new(outer.exterior().clone(), vec![hole.exterior().clone()]),
+        );
+        let next = Profile::new("Next", rectangle(xy(92.0, 20.0), xy(115.0, 65.0)));
+        let settings = PlasmaSettings {
+            lead_out_enabled: true,
+            lead_out_early: 0.5,
+            ..Default::default()
+        };
+        let parts = [part, next];
+        let path = plan(&stock, &parts, settings).unwrap();
+        assert_eq!(path.cuts.len(), 3);
+        assert_eq!(path.cuts[0].kind, ContourKind::Hole);
+        let sample = |from, movement: Segment| {
+            LineString::new(
+                std::iter::once(from)
+                    .chain(movement.points(from, ARC_TOLERANCE))
+                    .collect(),
+            )
+        };
+        for cut in &path.cuts {
+            let leave = cut.contour.last().unwrap().end();
+            let lead_in = sample(cut.pierce, cut.lead_in.unwrap());
+            let lead_out = sample(leave, cut.lead_out.unwrap());
+            let footprint = footprint(
+                cut.part_index,
+                &parts[cut.part_index],
+                settings.kerf_width / 2.0,
+            )
+            .unwrap();
+            let (_, ring) = footprint
+                .rings()
+                .find(|(kind, _)| *kind == cut.kind)
+                .unwrap();
+            let perimeter: f64 = ring
+                .lines()
+                .map(|line| distance(line.start, line.end))
+                .sum();
+            let length: f64 = std::iter::once(cut.entry())
+                .chain(cut.contour.iter().map(|movement| movement.end()))
+                .collect::<Vec<_>>()
+                .windows(2)
+                .map(|pair| distance(pair[0], pair[1]))
+                .sum();
+            assert!((perimeter - length - settings.lead_out_early).abs() < 1e-7);
+            assert!(lead_out.relate(&lead_in).is_crosses());
+        }
+        for (cuts, travel) in path.cuts.windows(2).zip(&path.traverses) {
+            assert_eq!(travel.points.first(), Some(&cuts[0].exit()));
+            assert_eq!(travel.points.last(), Some(&cuts[1].pierce));
+        }
+    }
+
+    #[test]
+    fn early_lead_out_rejects_an_arc_that_cannot_cross_the_lead_in() {
+        let stock = sheet(100.0);
+        let part = Profile::new("Square", rectangle(xy(20.0, 20.0), xy(60.0, 60.0)));
+        let settings = PlasmaSettings {
+            lead_out_enabled: true,
+            lead_out_early: 0.5,
+            lead_out_angle: 1.0,
+            ..Default::default()
+        };
+        let error = plan(&stock, &[part], settings).unwrap_err();
+        assert!(error.contains("No clear lead-out crossing"), "{error}");
     }
 
     #[test]
@@ -758,7 +821,7 @@ mod tests {
             );
         }
         for (pair, traverse) in path.cuts.windows(2).zip(&path.traverses) {
-            assert_eq!(traverse.points[0], pair[0].lead_in.end());
+            assert_eq!(traverse.points[0], pair[0].exit());
             assert_eq!(traverse.points.last(), Some(&pair[1].pierce));
         }
         let footprints: Vec<_> = parts
@@ -773,7 +836,7 @@ mod tests {
                 let area = Polygon::new(ring.clone(), vec![]).unsigned_area();
                 let starts = contour_starts(ring, &stock.shape, &footprints, owner, settings);
                 let legacy = &starts[0];
-                baseline.push((area, legacy.lead_in.end(), legacy.pierce));
+                baseline.push((area, legacy.contour_end, legacy.pierce));
                 changed_start |= path.cuts.iter().any(|cut| {
                     cut.part_index == owner
                         && cut.pierce != legacy.pierce
@@ -933,7 +996,7 @@ mod tests {
         let next = &path.cuts[2];
         assert_eq!(middle.part_index, 1);
         let towards = (parts[next.part_index].position.x - parts[1].position.x).signum();
-        let entry = middle.lead_in.end();
+        let entry = middle.entry();
         assert!(
             (entry.x - parts[1].position.x) * towards > 12.0,
             "{entry:?}"
@@ -963,7 +1026,7 @@ mod tests {
             let cut = &path.cuts[index];
             assert_eq!(cut.part_index, 0);
             assert_eq!(cut.kind, ContourKind::Hole);
-            let exit = cut.lead_in.end();
+            let exit = cut.entry();
             assert!((exit.x - (right_edge - 0.7)).abs() < 1e-4, "{exit:?}");
             assert_eq!(path.traverses[index].points.first(), Some(&exit));
             assert_eq!(
@@ -974,7 +1037,7 @@ mod tests {
         let outside = &path.cuts[3];
         assert_eq!(outside.part_index, 0);
         assert_eq!(outside.kind, ContourKind::Outside);
-        assert!(outside.lead_in.end().x > 110.0);
+        assert!(outside.entry().x > 110.0);
     }
 
     #[test]
@@ -1027,7 +1090,7 @@ mod tests {
                     assert_eq!(cut.part_index, part);
                     assert_eq!(cut.part_index, repeated.part_index);
                     assert_eq!(cut.pierce, repeated.pierce);
-                    assert_eq!(cut.lead_in.end(), repeated.lead_in.end());
+                    assert_eq!(cut.entry(), repeated.entry());
                     assert_eq!(
                         cut.kind,
                         if index < 2 {
