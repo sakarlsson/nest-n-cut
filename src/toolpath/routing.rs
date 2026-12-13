@@ -50,10 +50,25 @@ impl LoosePiece {
         }
     }
 
-    pub fn blocks_cut(&self, path: &LineString, bounds: Rect, chord_error: f64) -> bool {
+    pub fn blocks_cut(
+        &self,
+        path: &LineString,
+        bounds: Rect,
+        chord_error: f64,
+        ignore_clearance: bool,
+    ) -> bool {
         let margin = xy(chord_error + EPSILON, chord_error + EPSILON);
+        let clearance = if ignore_clearance {
+            0.0
+        } else {
+            self.clearance
+        };
         Rect::new(bounds.min() - margin, bounds.max() + margin).intersects(&self.bounds)
-            && Euclidean.distance(&self.region, path) <= self.clearance + chord_error + EPSILON
+            && Euclidean.distance(&self.region, path) <= clearance + chord_error + EPSILON
+    }
+
+    pub fn clearance(&self) -> f64 {
+        self.clearance
     }
 
     pub fn encloses(&self, contour: &LineString) -> bool {

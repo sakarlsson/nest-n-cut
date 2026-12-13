@@ -1,0 +1,11 @@
+{
+  "entry": "export",
+  "design": "plate.sc",
+  "params": {
+    "faces": [{"type": "face", "body": "Body1", "index": 4, "point": [23.9, 6.2, 3.0]}]
+  },
+  "expect": {
+    "reply": {"result": {"queued_faces": 1}},
+    "model": {"body_count": 1}
+  }
+}

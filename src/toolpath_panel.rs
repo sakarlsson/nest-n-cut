@@ -521,6 +521,11 @@ fn task_settings(ui: &mut Ui, tab: SettingsTab, settings: &mut PlasmaSettings) -
                 " mm",
                 2,
             );
+            let help = Setting::IgnoreHoleSlugClearance.help();
+            edited |= ui
+                .checkbox(&mut settings.ignore_hole_slug_clearance, help.label)
+                .on_hover_ui(|ui| help.show(ui))
+                .changed();
             let mut travel_retract = settings.resolved_travel_retract();
             if field(
                 ui,
@@ -579,27 +584,6 @@ mod tests {
 
     #[test]
     fn illustrated_help_opens_from_the_setting_label_and_value() {
-        let ctx = egui::Context::default();
-        ctx.style_mut(|style| {
-            style.interaction.tooltip_delay = 0.0;
-            style.interaction.show_tooltips_only_when_still = false;
-        });
-        let study = &mut Study::new(1, "Study".into());
-        let mut panel = ToolpathPanel {
-            open: true,
-            ..Default::default()
-        };
-        let canvas = Rect::from_min_size(Pos2::ZERO, vec2(880.0, 560.0));
-        let mut frame = |pointer: Option<Pos2>| {
-            ctx.run(
-                egui::RawInput {
-                    screen_rect: Some(canvas),
-                    events: pointer.into_iter().map(egui::Event::PointerMoved).collect(),
-                    ..Default::default()
-                },
-                |ctx| panel.show(ctx, canvas, study),
-            )
-        };
         let text_position = |output: &egui::FullOutput, text: &str| {
             output
                 .shapes
@@ -613,17 +597,49 @@ mod tests {
                 })
         };
 
-        frame(None);
-        let panel = frame(None);
-        for field in ["Kerf width", "1.40 mm"] {
-            let position = text_position(&panel, field).unwrap();
-            frame(Some(position));
-            let hovered = frame(None);
-            assert!(
-                text_position(&hovered, "Torch centerline").is_some(),
-                "{field}"
-            );
-            frame(Some(Pos2::ZERO));
+        for (tab, fields, illustration) in [
+            (
+                SettingsTab::Cut,
+                ["Kerf width", "1.40 mm"].as_slice(),
+                "Torch centerline",
+            ),
+            (
+                SettingsTab::Travel,
+                ["Ignore hole slug clearance during cuts"].as_slice(),
+                "Clearance kept",
+            ),
+        ] {
+            let ctx = egui::Context::default();
+            ctx.style_mut(|style| {
+                style.interaction.tooltip_delay = 0.0;
+                style.interaction.show_tooltips_only_when_still = false;
+            });
+            let mut study = Study::new(1, "Study".into());
+            let mut panel = ToolpathPanel {
+                open: true,
+                tab,
+                ..Default::default()
+            };
+            let canvas = Rect::from_min_size(Pos2::ZERO, vec2(880.0, 560.0));
+            let mut frame = |pointer: Option<Pos2>| {
+                ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(canvas),
+                        events: pointer.into_iter().map(egui::Event::PointerMoved).collect(),
+                        ..Default::default()
+                    },
+                    |ctx| panel.show(ctx, canvas, &mut study),
+                )
+            };
+            frame(None);
+            let panel = frame(None);
+            for field in fields {
+                let position = text_position(&panel, field).unwrap();
+                frame(Some(position));
+                let hovered = frame(None);
+                assert!(text_position(&hovered, illustration).is_some(), "{field}");
+                frame(Some(Pos2::ZERO));
+            }
         }
     }
 }

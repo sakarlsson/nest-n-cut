@@ -55,9 +55,9 @@ impl Contour {
         }
     }
 
-    fn released_piece(&self, start: usize, clearance: f64) -> &LoosePiece {
+    fn released_piece(&self, start: usize) -> &LoosePiece {
         self.starts[start]
-            .released_piece(&self.ring, clearance)
+            .released_piece(&self.ring, self.loose.clearance())
             .unwrap_or(&self.loose)
     }
 }
@@ -379,14 +379,12 @@ fn materialize(
             let exit = &latest.starts[previous.start];
             let earlier = steps[..index - 1]
                 .iter()
-                .map(|step| {
-                    contours[step.contour].released_piece(step.start, settings.xy_clearance)
-                })
+                .map(|step| contours[step.contour].released_piece(step.start))
                 .collect();
             travel = Router::new(
                 stock,
                 earlier,
-                latest.released_piece(previous.start, settings.xy_clearance),
+                latest.released_piece(previous.start),
                 latest.departure(exit),
                 Waypoints::Detailed,
             )
@@ -580,7 +578,10 @@ fn search(
             let last = state.step.as_deref();
             let released: Vec<_> = std::iter::successors(last, |step| step.previous.as_deref())
                 .map(|step| {
-                    contours[step.contour].released_piece(step.start, settings.xy_clearance)
+                    let contour = &contours[step.contour];
+                    let ignore_cut_clearance =
+                        contour.kind == ContourKind::Hole && settings.ignore_hole_slug_clearance;
+                    (contour.released_piece(step.start), ignore_cut_clearance)
                 })
                 .collect();
             let exit = last.map(|last| contours[last.contour].starts[last.start].exit());
@@ -588,10 +589,9 @@ fn search(
             for index in state.eligible(parts, order, previous) {
                 blocked_contour.get_or_insert(index);
                 let contour = &contours[index];
-                if released
-                    .iter()
-                    .any(|piece| piece.blocks_cut(&contour.ring, contour.bounds, 0.0))
-                {
+                if released.iter().any(|&(piece, ignore_clearance)| {
+                    piece.blocks_cut(&contour.ring, contour.bounds, 0.0, ignore_clearance)
+                }) {
                     continue;
                 }
                 let part = &parts[contour.owner];
@@ -696,8 +696,8 @@ fn search(
                 let contour = &contours[last.contour];
                 Router::new(
                     stock,
-                    released[1..].to_vec(),
-                    released[0],
+                    released[1..].iter().map(|&(piece, _)| piece).collect(),
+                    released[0].0,
                     contour.departure(&contour.starts[last.start]),
                     waypoints,
                 )
@@ -714,12 +714,14 @@ fn search(
             let contour = &contours[choice.contour];
             let candidate = &contour.starts[choice.start];
             let (router, released) = &mut routes[choice.parent];
-            if released.iter().any(|piece| {
+            if released.iter().any(|&(piece, ignore_clearance)| {
                 candidate
                     .lead_in
                     .iter()
                     .chain(&candidate.lead_out)
-                    .any(|lead| piece.blocks_cut(&lead.path, lead.bounds, ARC_TOLERANCE))
+                    .any(|lead| {
+                        piece.blocks_cut(&lead.path, lead.bounds, ARC_TOLERANCE, ignore_clearance)
+                    })
             }) {
                 continue;
             }

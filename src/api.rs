@@ -16,12 +16,23 @@ pub const MAX_BODY_BYTES: u64 = 8 * 1024 * 1024;
 pub struct ImportStudy {
     pub name: Option<String>,
     pub profiles: Vec<Profile>,
+    pub target: ImportTarget,
+}
+
+#[derive(Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImportTarget {
+    #[default]
+    NewStudy,
+    ActiveStudy,
 }
 
 #[derive(Deserialize)]
 struct Batch {
     name: Option<String>,
     files: Vec<DxfFile>,
+    #[serde(default)]
+    target: ImportTarget,
 }
 
 #[derive(Deserialize)]
@@ -125,7 +136,11 @@ pub fn decode_batch(bytes: &[u8]) -> Result<ImportStudy, (u16, String)> {
         .name
         .map(|name| name.trim().to_owned())
         .filter(|name| !name.is_empty());
-    Ok(ImportStudy { name, profiles })
+    Ok(ImportStudy {
+        name,
+        profiles,
+        target: batch.target,
+    })
 }
 
 fn error(code: u16, message: impl Into<String>) -> (u16, Value) {

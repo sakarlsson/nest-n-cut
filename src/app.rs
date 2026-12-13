@@ -10,7 +10,7 @@ use eframe::egui::{
 };
 
 use crate::{
-    api::{self, ImportStudy},
+    api::{self, ImportStudy, ImportTarget},
     geometry::{Profile, XY},
     import::dxf_profiles,
     inbox,
@@ -92,7 +92,7 @@ impl App {
             spacemouse: crate::spacemouse::SpaceMouse::start(ctx.clone()),
         };
         app.import_files(paths);
-        if let Some(directory) = inbox
+        if let Some(directory) = inbox.or_else(inbox::default_directory)
             && let Err(error) = inbox::watch(directory.clone(), sender, ctx.clone())
         {
             app.studies[0].status =
@@ -608,14 +608,22 @@ impl App {
         }
     }
 
-    fn show(&mut self, ctx: &egui::Context) {
+    fn import_arrivals(&mut self) {
         while let Ok(batch) = self.arrivals.try_recv() {
-            self.new_study(batch.name).import(batch.profiles);
+            let study = match batch.target {
+                ImportTarget::NewStudy => self.new_study(batch.name),
+                ImportTarget::ActiveStudy => &mut self.studies[self.active],
+            };
+            study.import(batch.profiles);
         }
+    }
+
+    fn show(&mut self, ctx: &egui::Context) {
         for study in &mut self.studies {
             study.poll_nest();
             study.poll_toolpath();
         }
+        self.import_arrivals();
 
         let paths: Vec<_> = ctx.input(|input| {
             input
@@ -1205,6 +1213,71 @@ mod tests {
             #[cfg(target_os = "linux")]
             spacemouse: None,
         }
+    }
+
+    #[test]
+    fn incoming_face_batches_accumulate_in_the_active_study() {
+        let mut app = test_app();
+        let (sender, arrivals) = mpsc::sync_channel(4);
+        app.arrivals = arrivals;
+        app.new_study(Some("Active nest".into()));
+
+        let dxf = include_str!("../example-dxf/example-1-01-Body1-f4.dxf");
+        let file = serde_json::json!({"name": "SolidCraft face", "dxf": dxf});
+        for expected in [2, 3] {
+            let files = vec![&file; if expected == 2 { 2 } else { 1 }];
+            let batch = serde_json::json!({"target": "active_study", "files": files});
+            sender
+                .send(api::decode_batch(batch.to_string().as_bytes()).unwrap())
+                .unwrap();
+            app.import_arrivals();
+            assert_eq!(app.studies.len(), 2);
+            assert_eq!(app.active, 1);
+            assert_eq!(app.studies[1].name, "Active nest");
+            assert_eq!(app.studies[1].parts.len(), expected);
+            assert!(app.studies[0].parts.is_empty());
+        }
+
+        let batch = serde_json::json!({"name": "Separate import", "files": [file]});
+        sender
+            .send(api::decode_batch(batch.to_string().as_bytes()).unwrap())
+            .unwrap();
+        app.import_arrivals();
+        assert_eq!(app.studies.len(), 3);
+        assert_eq!(app.studies[1].parts.len(), 3);
+        assert_eq!(app.studies[2].name, "Separate import");
+        assert_eq!(app.studies[2].parts.len(), 1);
+    }
+
+    #[test]
+    fn face_batch_waits_for_the_current_nest_result() {
+        let mut app = test_app();
+        let (sender, arrivals) = mpsc::sync_channel(1);
+        app.arrivals = arrivals;
+        let (nest_result, running_nest) = mpsc::channel();
+        let dxf = include_str!("../example-dxf/example-1-01-Body1-f4.dxf");
+        let batch = serde_json::json!({
+            "target": "active_study", "files": [{"name": "Added face", "dxf": dxf}]
+        });
+        let batch = api::decode_batch(batch.to_string().as_bytes()).unwrap();
+        app.studies[0].import(batch.profiles.clone());
+        app.studies[0].nesting = Some(running_nest);
+        sender.send(batch).unwrap();
+        app.import_arrivals();
+        assert_eq!(app.studies[0].parts.len(), 1);
+
+        let study = &mut app.studies[0];
+        let mut placed = study.parts[0].clone();
+        placed.position = xy(50.0, 60.0);
+        nest_result
+            .send(crate::nesting::NestResult {
+                placed: 1,
+                profiles: vec![placed],
+            })
+            .unwrap();
+        study.poll_nest();
+        assert_eq!(study.parts.len(), 2);
+        assert_eq!(study.parts[0].position, xy(50.0, 60.0));
     }
 
     #[test]

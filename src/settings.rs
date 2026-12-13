@@ -137,6 +137,7 @@ mod tests {
             lead_out_angle: 45.0,
             lead_out_early: 0.5,
             xy_clearance: 2.5,
+            ignore_hole_slug_clearance: false,
             travel_retract_height: Some(11.0),
             high_retract_height: Some(33.0),
             ..PlasmaSettings::default()
@@ -159,6 +160,7 @@ mod tests {
         let speed = settings.remove("lead_speed").unwrap();
         settings.insert("lead_in_speed".into(), speed);
         settings.remove("xy_clearance");
+        settings.remove("ignore_hole_slug_clearance");
         settings.remove("travel_retract_height");
         settings.remove("high_retract_height");
         for key in [
@@ -173,6 +175,7 @@ mod tests {
         fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
         let old = load_presets(&path).unwrap()[0].settings;
         assert_eq!(old.xy_clearance, 6.0);
+        assert!(old.ignore_hole_slug_clearance);
         assert_eq!(old.resolved_travel_retract(), 7.3);
         assert_eq!(old.lead_speed, 1730.0);
         assert!(old.lead_in_enabled);

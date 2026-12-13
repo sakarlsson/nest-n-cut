@@ -24,6 +24,7 @@ pub struct Study {
     pub view: View,
     pub status: String,
     pub nesting: Option<Receiver<NestResult>>,
+    pending_imports: Vec<Profile>,
     pub plasma: PlasmaSettings,
     pub plasma_preset: PlasmaPreset,
     pub toolpath: Option<Toolpath>,
@@ -58,6 +59,7 @@ impl Study {
             view: View::default(),
             status: "Ready".into(),
             nesting: None,
+            pending_imports: Vec::new(),
             plasma: preset.settings(PlasmaSettings::default()),
             plasma_preset: PlasmaPreset::Chart(preset),
             toolpath: None,
@@ -85,6 +87,14 @@ impl Study {
             return;
         }
         let count = parts.len();
+        if self.nesting.is_some() {
+            self.pending_imports.append(&mut parts);
+            self.status = format!(
+                "{} profiles queued until nesting finishes",
+                self.pending_imports.len()
+            );
+            return;
+        }
         let mut x = self.bounds().max().x + 12.0;
         for part in &mut parts {
             let bounds = part.outline.bounds;
@@ -199,8 +209,10 @@ impl Study {
                 self.status = "Nesting stopped before completing".into();
                 self.nesting = None;
             }
-            Err(TryRecvError::Empty) => (),
+            Err(TryRecvError::Empty) => return,
         }
+        let pending = std::mem::take(&mut self.pending_imports);
+        self.import(pending);
     }
 
     pub fn invalidate_toolpath(&mut self) {

@@ -1,5 +1,6 @@
 use std::{
     collections::HashMap,
+    env,
     ffi::OsString,
     fs::{self, File, Metadata, OpenOptions},
     io::{self, Read, Write},
@@ -14,15 +15,30 @@ use serde_json::json;
 
 use crate::api::{ImportStudy, MAX_BODY_BYTES, decode_batch};
 
+pub fn default_directory() -> Option<PathBuf> {
+    env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
+        .map(|data| data.join("nest-n-cut/inbox"))
+}
+
 pub fn watch(
     directory: PathBuf,
     sender: SyncSender<ImportStudy>,
     ctx: egui::Context,
 ) -> io::Result<()> {
-    fs::read_dir(&directory)?;
+    fs::create_dir_all(&directory)?;
+    let lock = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(directory.join(".nest-n-cut.lock"))?;
+    lock.try_lock().map_err(io::Error::from)?;
     thread::Builder::new()
         .name("solidcraft-inbox".into())
         .spawn(move || {
+            let _lock = lock;
             let mut previous = HashMap::new();
             while let Some(current) = scan(&directory, &previous, &sender, &ctx) {
                 previous = current;
@@ -86,7 +102,7 @@ fn scan(
         let Ok(mut receipt) = OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(receipt_path)
+            .open(&receipt_path)
         else {
             continue;
         };
@@ -94,6 +110,8 @@ fn scan(
             Ok(study) => {
                 let count = study.profiles.len();
                 if sender.send(study).is_err() {
+                    drop(receipt);
+                    let _ = fs::remove_file(receipt_path);
                     return None;
                 }
                 ctx.request_repaint();

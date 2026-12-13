@@ -56,15 +56,23 @@ After placing or nesting profiles, open **Toolpath** in the ribbon, choose a **M
 
 Enable **Lead-in** and **Lead-out** independently on the **Leads** tab. Both arcs use **Lead speed**. With the lead-in off, the torch pierces on the contour. A lead-out is shown in purple and arcs into the waste. With both leads on, set **Early end** above zero to leave the contour that many millimetres before the lead-in join. The planner requires the lead-out to cross the lead-in in the waste and continues up to 0.25 mm past the crossing, within the configured lead-out angle. At 0 mm, the lead-out begins after the full contour.
 
+On the **Travel** tab, **Ignore hole slug clearance during cuts** removes the clearance margin around released slugs for contour cuts and their leads. The planner still checks for contact with the slug, uses full XY clearance for travel, and applies the configured clearance to released parts. This option starts checked.
+
 In the Toolpath Planner, choose **Toggle cuts** and click a hole or an outside edge to include or exclude the whole contour. Excluded contours are red. Press **Esc** to return to profile selection.
 
 Open **Entry points** in the ribbon and click an outside edge, hole, or slot to set where the torch joins that contour. A second click on the same contour moves its point. Use **Remove point** and click an edge to clear just that contour, or **Clear selected** to clear all points on the selected profiles. Points stay visible and follow profiles when moved, rotated, nested, or copied. The Toolpath Planner applies kerf compensation to these points and chooses its own entries for the other contours. If the selected point leaves too little room for the leads, move or remove it and recalculate.
 
-## SolidCraft import endpoint
+## Send faces from SolidCraft
+
+Open Nest & Cut and select the study that should receive the parts. In SolidCraft, select one or more flat faces and choose **File → Send Faces to Nest & Cut**. The command also appears in the **Plugins** group on the **Model** ribbon. Confirm the face selection and run it. Each send adds profiles to the study active when Nest & Cut receives them, so you can keep adding faces to the same tab.
+
+To install the SolidCraft plugin, build its ZIP with `bash solidcraft-plugin/build.sh`, then install `target/solidcraft-plugin/selected-faces-dxf.zip` from SolidCraft’s Plugins settings. When SolidCraft asks for the inbox folder, select `$XDG_DATA_HOME/nest-n-cut/inbox` or `~/.local/share/nest-n-cut/inbox` if `XDG_DATA_HOME` is unset. Nest & Cut creates the folder at launch. If you start Nest & Cut with `--inbox DIRECTORY`, grant the plugin that folder instead. See the [SolidCraft plugin guide](https://docs.solidcraft.io/dev/plugins.html) for installation details.
+
+## Import endpoint
 
 While Nest & Cut is running, a local client can send `POST /api/studies/import` to `127.0.0.1:8766` with `Content-Type: application/json`. Use `--port PORT` to select another port.
 
-Send an optional study `name` and a `files` array with 1–64 entries. Each entry has a display `name` and its UTF-8 DXF text in `dxf`. The app accepts up to 8 MiB per request. A successful response is HTTP 202 with the number of parsed `profiles`. The app opens the entire batch in a new tab. If any file fails to parse, the response is HTTP 422 with an `error` message and the batch is discarded.
+Send an optional study `name` and a `files` array with 1–64 entries. Each entry has a display `name` and its UTF-8 DXF text in `dxf`. The app accepts up to 8 MiB per request. A successful response is HTTP 202 with the number of parsed `profiles`. The default `target` is `"new_study"`. Use `"target": "active_study"` to append to the active study. If any file fails to parse, the response is HTTP 422 with an `error` message and the batch is discarded.
 
 This sends the supplied sample through the same endpoint a SolidCraft integration can call:
 
@@ -75,8 +83,6 @@ python3 -c 'import json, pathlib; p = pathlib.Path("example-dxf/example-1-01-Bod
     http://127.0.0.1:8766/api/studies/import
 ```
 
-### File handoff for a SolidCraft plugin
+### File inbox
 
-SolidCraft's WebAssembly plugins can write to approved folders. They run without network access. [SolidCraft plugin guide](https://docs.solidcraft.io/dev/plugins.html)
-
-To use that file interface, start Nest & Cut with `cargo run --locked -- --inbox /path/to/approved/folder`. Have the plugin write the same JSON batch described above to a unique filename ending in `.nest.json` in that folder. Each accepted batch opens a new tab. Nest & Cut retains the request and creates a sibling `.nest.json.result` file with the profile count or import error. Use a new filename for each export or retry.
+The inbox accepts the same JSON batches under unique filenames ending in `.nest.json`. The SolidCraft plugin writes one batch per send with `"target": "active_study"`. Nest & Cut retains each request and writes a sibling `.nest.json.result` with the profile count or import error. Use a new filename for each batch or retry.

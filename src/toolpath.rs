@@ -33,6 +33,10 @@ fn default_xy_clearance() -> f64 {
     DEFAULT_NOZZLE_DIAMETER / 2.0
 }
 
+fn default_ignore_hole_slug_clearance() -> bool {
+    true
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
 pub struct PlasmaSettings {
     pub kerf_width: f64,
@@ -57,6 +61,8 @@ pub struct PlasmaSettings {
     pub cutting_height: f64,
     #[serde(default = "default_xy_clearance")]
     pub xy_clearance: f64,
+    #[serde(default = "default_ignore_hole_slug_clearance")]
+    pub ignore_hole_slug_clearance: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub travel_retract_height: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -81,6 +87,7 @@ impl Default for PlasmaSettings {
             touch_calibration: -0.2,
             cutting_height: 1.5,
             xy_clearance: default_xy_clearance(),
+            ignore_hole_slug_clearance: default_ignore_hole_slug_clearance(),
             travel_retract_height: None,
             high_retract_height: None,
         }
@@ -939,6 +946,107 @@ mod tests {
         };
         assert!(check_spacing(&parts, settings).first_warning.is_none());
         assert!(plan(&sheet(70.0), &parts, settings).is_ok());
+    }
+
+    #[test]
+    fn body3_plans_with_default_slug_handling_and_full_travel_clearance() {
+        let dxf = include_bytes!("../example-dxf/example-2-01-Body3-f0.dxf");
+        let mut parts = dxf_profiles("Body3", &mut dxf.as_slice()).unwrap();
+        let [part] = parts.as_mut_slice() else {
+            panic!("Body3 must import as one profile");
+        };
+        assert_eq!(part.outline.shape.interiors().len(), 2);
+        part.position = part.position + xy(20.0, 20.0);
+        let stock = sheet(100.0);
+        let defaults = PlasmaSettings::default();
+        assert!(defaults.ignore_hole_slug_clearance);
+        assert_eq!(defaults.xy_clearance, 6.0);
+        let parts = std::slice::from_ref(part);
+        let strict = PlasmaSettings {
+            ignore_hole_slug_clearance: false,
+            ..defaults
+        };
+        let error = plan(&stock, parts, strict).unwrap_err();
+        assert!(
+            error.contains("clearance for the outside contour"),
+            "{error}"
+        );
+
+        for lead_out_enabled in [false, true] {
+            let settings = PlasmaSettings {
+                lead_out_enabled,
+                lead_out_early: 0.5,
+                ..defaults
+            };
+            let path = plan(&stock, parts, settings).unwrap();
+            assert_eq!(
+                path.cuts.iter().map(|cut| cut.kind).collect::<Vec<_>>(),
+                [ContourKind::Hole, ContourKind::Hole, ContourKind::Outside],
+            );
+            assert_eq!(path.settings.xy_clearance, defaults.xy_clearance);
+
+            let neighbor = Profile::new("Neighbor", rectangle(xy(68.0, 20.0), xy(88.0, 45.0)));
+            let close_parts = [part.clone(), neighbor];
+            assert!(
+                check_spacing(&close_parts, settings)
+                    .first_warning
+                    .is_some()
+            );
+            assert!(
+                plan(&stock, &close_parts, settings)
+                    .unwrap_err()
+                    .contains("are too close")
+            );
+        }
+    }
+
+    #[test]
+    fn cutting_close_to_a_slug_still_requires_a_clear_travel_move() {
+        let outer = rectangle(xy(20.0, 20.0), xy(65.0, 45.0));
+        let hole = rectangle(xy(45.0, 35.0), xy(55.0, 41.0));
+        let mut part = Profile::new(
+            "Plate",
+            Polygon::new(outer.exterior().clone(), vec![hole.exterior().clone()]),
+        );
+        let contour = ProfileContour::Outside;
+        let entry = xy(50.0, 45.0);
+        let local = part.local_point(entry);
+        let (edge, top) = part
+            .outline
+            .contour(contour)
+            .lines()
+            .enumerate()
+            .find(|(_, edge)| edge.start.y == local.y && edge.end.y == local.y)
+            .unwrap();
+        part.set_entry(
+            contour,
+            EntryPoint {
+                edge,
+                fraction: (local.x - top.start.x) / (top.end.x - top.start.x),
+            },
+        );
+        let settings = PlasmaSettings {
+            kerf_width: 0.0,
+            lead_in_enabled: false,
+            ignore_hole_slug_clearance: true,
+            ..PlasmaSettings::default()
+        };
+        let stock = sheet(100.0);
+        let parts = std::slice::from_ref(&part);
+        let path = plan(&stock, parts, settings).unwrap();
+        assert_eq!(path.cuts[1].entry(), entry);
+        assert_eq!(
+            path.traverses[0].mode,
+            TravelMode::HighRetract {
+                height: settings.resolved_high_retract(),
+            }
+        );
+        let no_clearance = PlasmaSettings {
+            xy_clearance: 0.0,
+            ..settings
+        };
+        let path = plan(&stock, parts, no_clearance).unwrap();
+        assert_eq!(path.traverses[0].mode, TravelMode::Normal);
     }
 
     #[test]

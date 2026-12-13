@@ -1,0 +1,36 @@
+{
+  "id": "selected-faces-dxf",
+  "name": "Send Faces to Nest & Cut",
+  "version": "0.2.0",
+  "description": "Send selected planar faces to the active Nest & Cut study.",
+  "capabilities": ["commands@0.2", "user-storage@0.1"],
+  "runtime": {
+    "module": "selected-faces-dxf.wasm",
+    "commands": ["selection.get", "plugin.preview", "sketch.create", "sketch.export_dxf", "sketch.cancel"],
+    "entries": [{
+      "name": "export",
+      "effect": "edit",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "faces": {
+            "type": "array",
+            "title": "Faces",
+            "description": "Pick planar faces to add to the active Nest & Cut study.",
+            "minItems": 1,
+            "maxItems": 64,
+            "x-solidcraft-selection": {"version": 1, "accept": ["face"]}
+          }
+        },
+        "required": ["faces"]
+      },
+      "slots": [{"kind": "ribbon", "name": "Model"}, {"kind": "menu", "name": "File"}]
+    }],
+    "permissions": {
+      "command_groups": ["file"],
+      "files": [{"name": "inbox", "write": true}],
+      "clock": true
+    },
+    "limits": {"fuel": 1000000000, "memory_mib": 32, "deadline_ms": 10000}
+  }
+}

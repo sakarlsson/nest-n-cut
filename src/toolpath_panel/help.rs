@@ -19,6 +19,7 @@ pub(super) enum Setting {
     PierceHeight,
     TouchCalibration,
     XyClearance,
+    IgnoreHoleSlugClearance,
     TravelRetract,
     HighRetract,
 }
@@ -35,6 +36,7 @@ enum Diagram {
     LeadIn(Setting),
     TorchHeight { pierce: bool },
     Clearance,
+    HoleSlugClearance,
     Retract { high: bool },
 }
 
@@ -103,8 +105,13 @@ impl Setting {
             ),
             Self::XyClearance => (
                 "XY clearance",
-                "Sideways gap the planner keeps around released parts and hole slugs. A larger gap can force a longer detour or a high retract. The planner also checks later cuts against this gap.",
+                "Sideways gap around released pieces during travel and later cuts. A larger gap can force a longer detour or a high retract. The hole-slug checkbox relaxes this gap during cuts only.",
                 Some(Diagram::Clearance),
+            ),
+            Self::IgnoreHoleSlugClearance => (
+                "Ignore hole slug clearance during cuts",
+                "Lets contour cuts and their leads pass closer to released hole slugs. Travel between cuts still uses the full XY clearance. The planner still checks the slug itself during cuts. A tipped or shifted slug can collide with the torch.",
+                Some(Diagram::HoleSlugClearance),
             ),
             Self::TravelRetract => (
                 "Travel retract",
@@ -168,6 +175,7 @@ impl Diagram {
             Self::LeadIn(setting) => sketch.lead_in(setting),
             Self::TorchHeight { pierce } => sketch.torch_heights(pierce),
             Self::Clearance => sketch.clearance(),
+            Self::HoleSlugClearance => sketch.hole_slug_clearance(),
             Self::Retract { high } => sketch.retract(high),
         }
     }
@@ -285,6 +293,35 @@ impl Sketch {
         self.label([144.0, 42.0], "XY clearance", ACCENT);
         self.label([125.0, 72.0], "Loose piece", self.ink);
         self.label([124.0, 14.0], "Travel route", TRAVEL);
+    }
+
+    fn hole_slug_clearance(&self) {
+        let muted = self.ink.gamma_multiply(0.65);
+        self.line(&[[124.0, 18.0], [124.0, 94.0]], muted.gamma_multiply(0.5));
+        self.label([62.0, 10.0], "Outside cut", CUT);
+        self.label([186.0, 10.0], "Travel route", TRAVEL);
+        for (x, caption) in [(62.0, "Clearance skipped"), (186.0, "Clearance kept")] {
+            let center = self.point([x, 57.0]);
+            self.painter
+                .circle_filled(center, 20.0, self.ink.gamma_multiply(0.18));
+            self.painter
+                .circle_stroke(center, 20.0, Stroke::new(1.0_f32, muted));
+            self.label([x, 57.0], "Slug", self.ink);
+            self.label([x, 101.0], caption, self.ink);
+        }
+        self.line(&[[17.0, 29.0], [107.0, 29.0]], CUT);
+        let buffer: Vec<_> = (0..=48)
+            .map(|i| {
+                let angle = std::f32::consts::TAU * i as f32 / 48.0;
+                let point = vec2(186.0, 57.0) + Vec2::angled(angle) * 32.0;
+                [point.x, point.y]
+            })
+            .collect();
+        self.dashed(&buffer, ACCENT);
+        self.line(
+            &[[139.0, 43.0], [155.0, 21.0], [217.0, 21.0], [233.0, 43.0]],
+            TRAVEL,
+        );
     }
 
     fn retract(&self, high: bool) {
