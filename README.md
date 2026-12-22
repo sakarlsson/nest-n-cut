@@ -3,6 +3,8 @@
 Nest & Cut is a Rust and egui desktop app for arranging DXF profiles
 on plasma cutting stock.
 
+![Nest & Cut showing four nested profiles, their cut order, and the Toolpath Planner](assets/nest-n-cut-screenshot.png)
+
 It itegrates with Solidcraft using a plugin so that you easily can
 send profiles to nest-n-cut.  Just select faces and invoke the plugin,
 and the faces show up in the current study.
