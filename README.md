@@ -1,5 +1,7 @@
 # Nest & Cut
 
+Warning: This is early stuff - use it as inspiration only.
+
 Nest & Cut is a Rust and egui desktop app for arranging DXF profiles
 on plasma cutting stock.
 
