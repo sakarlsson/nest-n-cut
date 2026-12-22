@@ -11,24 +11,44 @@ It itegrates with Solidcraft using a plugin so that you easily can
 send profiles to nest-n-cut.  Just select faces and invoke the plugin,
 and the faces show up in the current study.
 
-There rough a and not much tested is g-code generator for mach3 -
-which is the plasma controller I have (I hate it, but that's what I got)
+This application is just roughed out at the moment.  I have not even
+tested the generated g-code much at all.
 
-## Compare to fusion360 
+## Mach 3 g-code
 
-I think I found a much better workflow than in fusion.  I fusion I
-have to arrange all profiles I want to cut on a plane, which is
-silly. 
+It does generate g-code for mach3, which is the plasma controller I
+have (I don't like it, but it's what I got).
 
-Here I can freely model my project in 3D and just select faces, and they
-show up flat on the cut plane in nest-n-cut directly.
+## Comparison to fusion360 
 
-### Tool paths
+I think I found a much better workflow than in fusion - at least for
+the stuff I do. In fusion I first have to arrange all profiles I want to cut
+on a plane - which is silly.
+
+With nest-n-cut I can freely model my project in 3D, in solidcraft,
+and just select the faces in the model, run the plugin, and they all show
+up flat on the cut plane in nest-n-cut directly.
+
+## Nesting
+
+It has a simple nesting algorithm, but I think it will often do the
+job for the typical hobby project, where I have just handful profiles
+to cut at a tie. 
+
+## Tool paths
 
 I think fusion often makes a bad job creating tool paths.
 
 nest-n-cut will try to cut parts and holes in an order that avoids
 travel over loose parts, as they can flip and cause collisions.
+
+You can manually set entry points if you wish. 
+
+I have added an "early lead out" feature. So the end of a cut will
+lead out early, and the kerf cross happen away from the profile. I
+hope this can help mitigate the start/stop notch - remains to evaluate
+this.
+
 
 
 ## What is not done.
