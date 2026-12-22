@@ -8,7 +8,7 @@ use eframe::egui::{
 use crate::{
     geometry::{
         EntryPoint, ORIGIN, Outline, Profile, ProfileContour, XY, bounds_of, corners, polygon,
-        rectangle, rotate, xy,
+        rectangle, rotate, union, xy,
     },
     study::Study,
     toolpath::{ARC_TOLERANCE, Toolpath, TravelMode},
@@ -51,6 +51,7 @@ pub enum Tool {
     },
     Rectangle,
     Polygon,
+    Origin,
 }
 
 impl Tool {
@@ -125,7 +126,7 @@ impl View {
         self.tool = tool;
         self.polygon.clear();
         self.gesture = Gesture::None;
-        if matches!(tool, Tool::Rectangle | Tool::Polygon) {
+        if !tool.can_orbit() {
             self.set_orbit(false);
         }
     }
@@ -339,7 +340,9 @@ pub(crate) fn show(ui: &mut Ui, study: &mut Study, motion: ViewMotion) -> Option
     let (response, painter) = ui.allocate_painter(ui.available_size(), Sense::click_and_drag());
     let rect = response.rect;
     if study.view.fit {
-        study.view.fit_bounds(study.bounds(), rect);
+        let origin = study.sheet_origin();
+        let bounds = union(study.bounds(), geo::Rect::new(origin, origin));
+        study.view.fit_bounds(bounds, rect);
     }
     study.view.navigate(rect, motion);
 
@@ -400,14 +403,17 @@ pub(crate) fn show(ui: &mut Ui, study: &mut Study, motion: ViewMotion) -> Option
         view.primary_orbit = false;
     }
     let camera = view.camera(rect);
-    if study.nesting.is_none() && !suppress_edit {
+    if study.nesting.is_none()
+        && !suppress_edit
+        && ui.ctx().memory(|memory| memory.top_modal_layer().is_none())
+    {
         let start = ui.input(|input| input.pointer.press_origin()).or(pointer);
         edit(ui, &response, study, &camera, start, pointer);
     }
     study.refresh_spacing(ui.ctx());
 
     painter.rect_filled(rect, 0.0, CANVAS);
-    paint_grid(&painter, &camera, rect);
+    paint_grid(&painter, &camera, rect, study.sheet_origin());
     paint_outline(
         &painter,
         &study.sheet,
@@ -480,6 +486,13 @@ pub(crate) fn show(ui: &mut Ui, study: &mut Study, motion: ViewMotion) -> Option
 
     let world = hover.and_then(|point| camera.world(point));
     paint_draft(&painter, &study.view, &camera, world.map(snapped));
+    paint_sheet_origin(&painter, &camera, study.sheet_origin());
+    if study.view.tool == Tool::Origin
+        && let Some(point) = world.map(snapped)
+        && let Some(point) = camera.screen(point)
+    {
+        painter.circle_stroke(point, 8.0, Stroke::new(1.0_f32, ACCENT));
+    }
     paint_axes(&painter, &study.view, rect);
     world
 }
@@ -650,7 +663,7 @@ fn edit(
     let world = pointer.and_then(|point| camera.world(point));
     let tool = study.view.tool;
     if tool != Tool::Select {
-        if matches!(tool, Tool::Rectangle | Tool::Polygon) && response.hovered() {
+        if matches!(tool, Tool::Rectangle | Tool::Polygon | Tool::Origin) && response.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
         }
         let cancel = ui.input(|input| input.key_pressed(Key::Escape));
@@ -658,6 +671,8 @@ fn edit(
             study.view.set_tool(Tool::Select);
             if matches!(tool, Tool::Rectangle | Tool::Polygon) {
                 study.status = "Sheet drawing cancelled".into();
+            } else if tool == Tool::Origin {
+                study.status = "Origin placement cancelled".into();
             } else if tool.is_entry_points() {
                 study.status = "Select profiles".into();
             }
@@ -671,6 +686,17 @@ fn edit(
         study.view.gesture = Gesture::None;
     }
     match tool {
+        Tool::Origin => {
+            if response.clicked_by(PointerButton::Secondary) {
+                study.set_sheet_origin(None);
+                study.view.set_tool(Tool::Select);
+                study.status = "Sheet origin reset to the lower-left corner of the bounds".into();
+            } else if clicked && let Some(point) = world.map(snapped) {
+                study.set_sheet_origin(Some(point));
+                study.view.set_tool(Tool::Select);
+                study.status = "Sheet origin set".into();
+            }
+        }
         Tool::EntryPoints { remove } => {
             if (response.hovered() || clicked)
                 && let Some((index, contour, entry)) =
@@ -809,8 +835,7 @@ fn edit(
 }
 
 fn apply_sheet(study: &mut Study, shape: geo::Polygon) {
-    study.invalidate_toolpath();
-    study.sheet = Outline::new(shape);
+    study.set_sheet(shape);
     study.view.set_tool(Tool::Select);
     study.status = "Sheet boundary updated".into();
 }
@@ -874,7 +899,7 @@ fn paint_outline(
     }
 }
 
-fn paint_grid(painter: &Painter, camera: &Camera, rect: Rect) {
+fn paint_grid(painter: &Painter, camera: &Camera, rect: Rect, origin: XY) {
     let points = [
         rect.left_top(),
         rect.right_top(),
@@ -897,13 +922,15 @@ fn paint_grid(painter: &Painter, camera: &Camera, rect: Rect) {
     }
     let min = bounds.min();
     let max = bounds.max();
+    let local_min = min - origin;
+    let local_max = max - origin;
     let line = |a, b, color| {
         if let Some(segment) = camera.segment(camera.project(a), camera.project(b)) {
             painter.line_segment(segment, Stroke::new(1.0_f32, color));
         }
     };
-    for column in (min.x / step).ceil() as i64..=(max.x / step).floor() as i64 {
-        let x = column as f64 * step;
+    for column in (local_min.x / step).ceil() as i64..=(local_max.x / step).floor() as i64 {
+        let x = origin.x + column as f64 * step;
         let color = if column == 0 {
             Color32::from_rgb(59, 104, 100)
         } else if column % 5 == 0 {
@@ -913,8 +940,8 @@ fn paint_grid(painter: &Painter, camera: &Camera, rect: Rect) {
         };
         line(xy(x, min.y), xy(x, max.y), color);
     }
-    for row in (min.y / step).ceil() as i64..=(max.y / step).floor() as i64 {
-        let y = row as f64 * step;
+    for row in (local_min.y / step).ceil() as i64..=(local_max.y / step).floor() as i64 {
+        let y = origin.y + row as f64 * step;
         let color = if row == 0 {
             Color32::from_rgb(106, 68, 77)
         } else if row % 5 == 0 {
@@ -924,6 +951,24 @@ fn paint_grid(painter: &Painter, camera: &Camera, rect: Rect) {
         };
         line(xy(min.x, y), xy(max.x, y), color);
     }
+}
+
+fn paint_sheet_origin(painter: &Painter, camera: &Camera, origin: XY) {
+    let Some(point) = camera.screen(origin) else {
+        return;
+    };
+    painter.circle_filled(point, 5.0, CANVAS);
+    let stroke = Stroke::new(1.6_f32, ACCENT);
+    painter.circle_stroke(point, 4.5, stroke);
+    painter.line_segment([point - vec2(7.0, 0.0), point + vec2(7.0, 0.0)], stroke);
+    painter.line_segment([point - vec2(0.0, 7.0), point + vec2(0.0, 7.0)], stroke);
+    painter.text(
+        point + vec2(10.0, 8.0),
+        Align2::LEFT_CENTER,
+        "XY 0,0",
+        FontId::monospace(11.0),
+        ACCENT,
+    );
 }
 
 fn paint_draft(painter: &Painter, view: &View, camera: &Camera, pointer: Option<XY>) {
@@ -1424,6 +1469,46 @@ mod tests {
         frame(&mut study, vec![press(end, false)]);
         assert_eq!(study.sheet.bounds.min(), xy(20.0, 20.0));
         assert_eq!(study.sheet.bounds.max(), xy(260.0, 140.0));
+        assert_eq!(study.sheet_origin(), xy(20.0, 20.0));
+    }
+
+    #[test]
+    fn polygon_origin_is_visible_and_can_be_placed_or_reset() {
+        let ctx = egui::Context::default();
+        let mut study = Study::new(1, "Study".into());
+        assert_eq!(study.sheet_origin(), ORIGIN);
+        study.set_sheet_origin(Some(xy(150.0, 100.0)));
+        let triangle = polygon(vec![xy(20.0, 100.0), xy(100.0, 30.0), xy(180.0, 100.0)]).unwrap();
+        apply_sheet(&mut study, triangle);
+        let default = xy(20.0, 30.0);
+        assert_eq!(study.sheet_origin(), default);
+
+        let canvas = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+        let frame = |study: &mut Study, events| viewport_frame(&ctx, study, canvas, events);
+        let output = frame(&mut study, vec![]);
+        assert!(output.shapes.iter().any(|shape| matches!(
+            &shape.shape,
+            Shape::Text(text) if text.galley.text() == "XY 0,0"
+        )));
+
+        let click = |study: &mut Study, point, button| {
+            study.view.set_tool(Tool::Origin);
+            let pos = study.view.camera(canvas).screen(point).unwrap();
+            let press = |pressed| egui::Event::PointerButton {
+                pos,
+                button,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(study, vec![egui::Event::PointerMoved(pos), press(true)]);
+            frame(study, vec![press(false)]);
+            assert!(study.view.tool == Tool::Select);
+        };
+        let point = xy(120.0, 80.0);
+        click(&mut study, point, PointerButton::Primary);
+        assert_eq!(study.sheet_origin(), point);
+        click(&mut study, point, PointerButton::Secondary);
+        assert_eq!(study.sheet_origin(), default);
     }
 
     #[test]

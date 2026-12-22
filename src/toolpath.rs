@@ -6,8 +6,12 @@ use geo::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::geometry::{DEFAULT_NOZZLE_DIAMETER, Outline, Profile, ProfileContour, XY, rotate, xy};
+pub use crate::geometry::Segment;
+use crate::geometry::{
+    CurveEdge, DEFAULT_NOZZLE_DIAMETER, Outline, Profile, ProfileContour, XY, left_of, xy,
+};
 
+mod curves;
 mod leads;
 mod neighbors;
 mod routing;
@@ -166,43 +170,6 @@ pub struct Preset {
     pub settings: PlasmaSettings,
 }
 
-/// Motion in sheet coordinates. Arc sweeps are signed degrees, positive counterclockwise.
-#[derive(Clone, Copy, Debug)]
-pub enum Segment {
-    Line { to: XY },
-    Arc { to: XY, center: XY, sweep: f64 },
-}
-
-impl Segment {
-    pub fn end(self) -> XY {
-        match self {
-            Self::Line { to } | Self::Arc { to, .. } => to,
-        }
-    }
-
-    /// Sample endpoints after the start using a maximum chord error in millimetres.
-    pub fn points(self, from: XY, tolerance: f64) -> impl Iterator<Item = XY> {
-        let (center, sweep, steps) = match self {
-            Self::Line { .. } => (from, 0.0, 1),
-            Self::Arc { center, sweep, .. } => {
-                let delta = from - center;
-                let radius = delta.x.hypot(delta.y);
-                let max_angle = (4.0 * (tolerance / (2.0 * radius)).sqrt().min(1.0).asin())
-                    .to_degrees()
-                    .min(12.0);
-                (center, sweep, (sweep.abs() / max_angle).ceil() as usize)
-            }
-        };
-        (1..=steps).map(move |step| {
-            if step == steps {
-                self.end()
-            } else {
-                center + rotate(from - center, sweep * step as f64 / steps as f64)
-            }
-        })
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ContourKind {
     Hole,
@@ -280,6 +247,7 @@ struct CutProfile {
     outside: bool,
     hole_count: usize,
     entries: BTreeMap<ProfileContour, XY>,
+    curves: BTreeMap<ProfileContour, Vec<CurveEdge>>,
 }
 
 impl CutProfile {
@@ -296,6 +264,22 @@ impl CutProfile {
 
     fn all_enabled(&self) -> bool {
         self.outside && self.hole_count == self.footprint.material.interiors().len()
+    }
+
+    fn cut_edges(&self, key: ProfileContour, ring: &LineString) -> Vec<CurveEdge> {
+        self.curves.get(&key).cloned().unwrap_or_else(|| {
+            ring.lines()
+                .map(|line| CurveEdge::line(line.start, line.end))
+                .collect()
+        })
+    }
+
+    fn chord_error(&self, key: ProfileContour) -> f64 {
+        if self.curves.contains_key(&key) {
+            curves::TOLERANCE
+        } else {
+            0.0
+        }
     }
 }
 
@@ -366,6 +350,68 @@ fn footprint(index: usize, part: &Profile, offset: f64) -> Result<CutProfile, St
         }
         material = material.orient(Direction::Reversed);
     }
+    let hole_index = |source: &LineString, cut: &Polygon| {
+        let region = Polygon::new(source.clone(), vec![]);
+        cut.interiors()[..hole_count]
+            .iter()
+            .position(|ring| region.relate(ring).is_covers())
+    };
+    let mut analytic = BTreeMap::new();
+    let mut match_holes = BTreeMap::new();
+    for (key, _) in part.outline.contours() {
+        if !part.cut_enabled(key) || part.curves(key).is_none() {
+            continue;
+        }
+        let target = match key {
+            ProfileContour::Outside => ProfileContour::Outside,
+            ProfileContour::Hole(index) => {
+                let Some(cut_index) = hole_index(&nominal.interiors()[index], &material) else {
+                    continue;
+                };
+                match_holes.insert(index, cut_index);
+                ProfileContour::Hole(cut_index)
+            }
+        };
+        let Some(mut edges) = curves::oriented(part, key) else {
+            continue;
+        };
+        for edge in &mut edges {
+            *edge = edge.map(|point| part.transform(point));
+        }
+        let Some(edges) = curves::compensated(&edges, offset) else {
+            continue;
+        };
+        analytic.insert(target, edges);
+    }
+    for (key, _) in part.entries() {
+        if let ProfileContour::Hole(index) = key
+            && part.cut_enabled(key)
+            && !match_holes.contains_key(&index)
+            && let Some(cut_index) = hole_index(&nominal.interiors()[index], &material)
+        {
+            match_holes.insert(index, cut_index);
+        }
+    }
+    if !analytic.is_empty() {
+        let ring = |key, original: &LineString| {
+            analytic
+                .get(&key)
+                .map_or_else(|| original.clone(), |edges| curves::line_string(edges))
+        };
+        let exact_outer = ring(ProfileContour::Outside, material.exterior());
+        let exact_holes = material
+            .interiors()
+            .iter()
+            .enumerate()
+            .map(|(index, original)| ring(ProfileContour::Hole(index), original))
+            .collect();
+        let polygon = Polygon::new(exact_outer, exact_holes);
+        if polygon.is_valid() {
+            material = polygon;
+        } else {
+            analytic.clear();
+        }
+    }
     let bounds = material.bounding_rect().expect("nonempty cut footprint");
     let mut entries = BTreeMap::new();
     for (contour, entry) in part.entries() {
@@ -376,19 +422,27 @@ fn footprint(index: usize, part: &Profile, offset: f64) -> Result<CutProfile, St
         let edge = ring.0[entry.edge + 1] - ring.0[entry.edge];
         let normal = xy(-edge.y, edge.x) / edge.x.hypot(edge.y);
         let waste_left = ring.is_ccw() == matches!(contour, ProfileContour::Hole(_));
-        let offset = if waste_left { offset } else { -offset };
-        let target = part.transform(entry.point(ring) + normal * offset);
+        let signed_offset = if waste_left { offset } else { -offset };
         let compensated_contour = match contour {
             ProfileContour::Outside => ProfileContour::Outside,
             ProfileContour::Hole(index) => {
-                // Buffering can reorder the holes, and disabled holes are appended.
-                let source = Polygon::new(nominal.interiors()[index].clone(), vec![]);
-                let index = material.interiors()[..hole_count]
-                    .iter()
-                    .position(|ring| source.relate(ring).is_covers())
+                // Buffering can reorder holes; keep the mapping from the original polygon.
+                let index = match_holes
+                    .get(&index)
+                    .copied()
                     .ok_or("Could not match the selected hole entry after kerf compensation")?;
                 ProfileContour::Hole(index)
             }
+        };
+        let sample = entry.point(ring);
+        let target = if analytic.contains_key(&compensated_contour)
+            && let Some(edges) = curves::oriented(part, contour)
+            && let Some((index, fraction, _)) = curves::nearest(&edges, sample)
+        {
+            let edge = edges[index];
+            part.transform(edge.point(fraction) + left_of(edge.tangent(fraction)) * offset)
+        } else {
+            part.transform(sample + normal * signed_offset)
         };
         entries.insert(compensated_contour, target);
     }
@@ -398,11 +452,19 @@ fn footprint(index: usize, part: &Profile, offset: f64) -> Result<CutProfile, St
         outside,
         hole_count,
         entries,
+        curves: analytic,
     })
 }
 
 fn obstructed_gap(a: &CutProfile, b: &CutProfile, clearance: f64) -> Option<f64> {
-    let limit = clearance + routing::EPSILON;
+    let arc_error = |part: &CutProfile| {
+        if part.curves.is_empty() {
+            0.0
+        } else {
+            curves::TOLERANCE
+        }
+    };
+    let limit = clearance + arc_error(a) + arc_error(b) + routing::EPSILON;
     let margin = xy(limit, limit);
     let bounds = a.footprint.bounds;
     let nearby = Rect::new(bounds.min() - margin, bounds.max() + margin);
@@ -463,7 +525,13 @@ pub fn plan(
                 .rings()
                 .all(|(_, ring)| sheet.shape.relate(ring).is_covers())
         };
-        if !covered {
+        if !covered
+            || current
+                .curves
+                .values()
+                .flatten()
+                .any(|&edge| !curves::inside_sheet(edge, &sheet.shape))
+        {
             return Err(format!(
                 "{} · Place the profile and kerf offset inside the sheet",
                 part.name
@@ -521,7 +589,7 @@ fn compensated(nominal: Polygon, offset: f64) -> Result<Polygon, String> {
 mod tests {
     use super::*;
     use crate::{
-        geometry::{EntryPoint, rectangle},
+        geometry::{EntryPoint, rectangle, rotate},
         import::dxf_profiles,
         nesting::{NestSettings, nest},
     };
@@ -559,18 +627,19 @@ mod tests {
                     < 1e-8
             );
             let tangent = rotate(entry - center, 90.0);
-            let first = cut.contour[0].end() - entry;
+            let first = CurveEdge {
+                start: entry,
+                movement: cut.contour[0],
+            }
+            .tangent(0.0);
             assert!((first.x * tangent.y - first.y * tangent.x).abs() < 1e-8);
             assert!(first.x * tangent.x + first.y * tangent.y > 0.0);
             assert_eq!(cut.contour.last().unwrap().end(), entry);
-            let outline = Polygon::new(
-                LineString::new(
-                    std::iter::once(entry)
-                        .chain(cut.contour.iter().map(|segment| segment.end()))
-                        .collect(),
-                ),
-                vec![],
-            );
+            let mut contour = vec![entry];
+            for segment in &cut.contour {
+                contour.extend(segment.points(*contour.last().unwrap(), ARC_TOLERANCE));
+            }
+            let outline = Polygon::new(LineString::new(contour), vec![]);
             assert_eq!(
                 outline.signed_area().is_sign_positive(),
                 cut.kind == ContourKind::Hole
@@ -867,9 +936,22 @@ mod tests {
         let mut baseline = Vec::new();
         let mut changed_start = false;
         for (owner, footprint) in footprints.iter().enumerate() {
-            for (_, ring) in footprint.rings() {
+            for (index, (kind, ring)) in footprint.rings().enumerate() {
                 let area = Polygon::new(ring.clone(), vec![]).unsigned_area();
-                let starts = contour_starts(ring, &stock.shape, &footprints, owner, settings, None);
+                let key = match kind {
+                    ContourKind::Hole => ProfileContour::Hole(index),
+                    ContourKind::Outside => ProfileContour::Outside,
+                };
+                let edges = footprint.cut_edges(key, ring);
+                let starts = contour_starts(
+                    ring,
+                    &edges,
+                    &stock.shape,
+                    &footprints,
+                    owner,
+                    settings,
+                    None,
+                );
                 let legacy = &starts[0];
                 baseline.push((area, legacy.contour_end, legacy.pierce));
                 changed_start |= path.cuts.iter().any(|cut| {
@@ -984,6 +1066,29 @@ mod tests {
                 [ContourKind::Hole, ContourKind::Hole, ContourKind::Outside],
             );
             assert_eq!(path.settings.xy_clearance, defaults.xy_clearance);
+            let mut radii: Vec<_> = path.cuts[..2]
+                .iter()
+                .map(|cut| {
+                    let [Segment::Arc { center, sweep, .. }] = cut.contour.as_slice() else {
+                        panic!("Each round hole should be a single circular move");
+                    };
+                    assert!(*sweep > 350.0 && *sweep <= 360.0 + 1e-8);
+                    distance(cut.entry(), *center)
+                })
+                .collect();
+            radii.sort_by(f64::total_cmp);
+            assert!((radii[0] - 3.331128874).abs() < 1e-8);
+            assert!((radii[1] - 3.601162634).abs() < 1e-8);
+            let outer = &path.cuts[2];
+            let mut from = outer.entry();
+            let mut fillet = false;
+            for segment in &outer.contour {
+                if let Segment::Arc { center, sweep, .. } = segment {
+                    fillet |= *sweep < 0.0 && (distance(from, *center) - 4.7).abs() < 1e-8;
+                }
+                from = segment.end();
+            }
+            assert!(fillet);
 
             let neighbor = Profile::new("Neighbor", rectangle(xy(68.0, 20.0), xy(88.0, 45.0)));
             let close_parts = [part.clone(), neighbor];
@@ -998,6 +1103,40 @@ mod tests {
                     .contains("are too close")
             );
         }
+    }
+
+    #[test]
+    fn body3_manual_hole_entry_is_projected_onto_the_rotated_arc() {
+        let dxf = include_bytes!("../example-dxf/example-2-01-Body3-f0.dxf");
+        let mut part = dxf_profiles("Body3", &mut dxf.as_slice())
+            .unwrap()
+            .remove(0);
+        part.position = xy(50.0, 50.0);
+        part.angle = 33.0;
+        let contour = ProfileContour::Hole(0);
+        let entry = EntryPoint {
+            edge: 2,
+            fraction: 0.37,
+        };
+        let nominal_entry = entry.point(part.outline.contour(contour));
+        let Segment::Arc { center, .. } = part.curves(contour).unwrap()[0].movement else {
+            panic!("Body3 has a circular hole");
+        };
+        let settings = PlasmaSettings {
+            lead_in_enabled: false,
+            ..PlasmaSettings::default()
+        };
+        let nominal = nominal_entry - center;
+        let offset = settings.kerf_width / 2.0;
+        let radius = distance(part.curves(contour).unwrap()[0].start, center) - offset;
+        let target = part.transform(center + nominal * (radius / distance(nominal_entry, center)));
+        part.set_entry(contour, entry);
+        let path = plan(&sheet(100.0), &[part], settings).unwrap();
+        assert!(path.cuts.iter().any(|cut| {
+            cut.kind == ContourKind::Hole
+                && matches!(cut.contour.as_slice(), [Segment::Arc { .. }])
+                && distance(cut.entry(), target) < 1e-8
+        }));
     }
 
     #[test]

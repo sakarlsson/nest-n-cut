@@ -6,10 +6,12 @@ use std::{
 
 use eframe::egui;
 use geo::Rect;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     cut_data::{CutPreset, Material},
-    geometry::{ORIGIN, Outline, Profile, XY, rectangle, rotate, union, xy},
+    gcode::ProgramEnd,
+    geometry::{ORIGIN, Outline, Profile, XY, polygon, rectangle, rotate, union, xy},
     nesting::{NestResult, NestSettings, nest},
     toolpath::{self, PlasmaSettings, SpacingCheck, Toolpath},
     viewport::View,
@@ -19,6 +21,8 @@ pub struct Study {
     pub id: u64,
     pub name: String,
     pub sheet: Outline,
+    custom_sheet_origin: Option<XY>,
+    sheet_revision: u64,
     pub parts: Vec<Profile>,
     pub selected: BTreeSet<usize>,
     pub view: View,
@@ -28,6 +32,8 @@ pub struct Study {
     pub plasma: PlasmaSettings,
     pub plasma_preset: PlasmaPreset,
     pub toolpath: Option<Toolpath>,
+    pub toolpath_revision: u64,
+    pub program_end: ProgramEnd,
     pub toolpath_error: Option<String>,
     toolpath_work: Option<ToolpathWork>,
     spacing: Option<SpacingCheck>,
@@ -38,6 +44,102 @@ pub enum PlasmaPreset {
     SelectingThickness(Material),
     Saved(String),
     Custom,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct StudyDefaults {
+    toolpath: Option<ToolpathDefaults>,
+    program_end: ProgramEnd,
+    sheet: Option<SheetDefaults>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct SheetDefaults {
+    vertices: Vec<[f64; 2]>,
+    custom_origin: Option<[f64; 2]>,
+}
+
+#[derive(Deserialize, PartialEq, Serialize)]
+struct ToolpathDefaults {
+    settings: PlasmaSettings,
+    preset: DefaultPreset,
+}
+
+#[derive(Deserialize, PartialEq, Serialize)]
+enum DefaultPreset {
+    Chart {
+        material: Material,
+        thickness_mm: f64,
+    },
+    Saved(String),
+    Custom,
+}
+
+pub struct StudySettingsBeforeEdit {
+    toolpath: Option<ToolpathDefaults>,
+    program_end: ProgramEnd,
+    sheet_revision: u64,
+}
+
+impl StudyDefaults {
+    pub fn new_study(&self, id: u64, name: String) -> Study {
+        let mut study = Study::new(id, name);
+        if let Some(toolpath) = &self.toolpath {
+            study.plasma = toolpath.settings;
+            study.plasma_preset = match &toolpath.preset {
+                DefaultPreset::Chart {
+                    material,
+                    thickness_mm,
+                } => material
+                    .preset(*thickness_mm)
+                    .map_or(PlasmaPreset::Custom, PlasmaPreset::Chart),
+                DefaultPreset::Saved(name) => PlasmaPreset::Saved(name.clone()),
+                DefaultPreset::Custom => PlasmaPreset::Custom,
+            };
+        }
+        study.program_end = self.program_end;
+        if let Some(sheet) = &self.sheet {
+            match polygon(sheet.vertices.iter().map(|&[x, y]| xy(x, y)).collect()) {
+                Ok(shape) => {
+                    study.sheet = Outline::new(shape);
+                    study.custom_sheet_origin = sheet.custom_origin.map(|[x, y]| xy(x, y));
+                }
+                Err(error) => study.status = format!("Could not restore the sheet · {error}"),
+            }
+        }
+        study
+    }
+
+    pub fn update(&mut self, before: StudySettingsBeforeEdit, study: &Study) -> bool {
+        let mut changed = false;
+        if let Some(toolpath) = study.toolpath_defaults()
+            && before.toolpath.as_ref() != Some(&toolpath)
+            && self.toolpath.as_ref() != Some(&toolpath)
+        {
+            self.toolpath = Some(toolpath);
+            changed = true;
+        }
+        if before.program_end != study.program_end && self.program_end != study.program_end {
+            self.program_end = study.program_end;
+            changed = true;
+        }
+        if before.sheet_revision != study.sheet_revision {
+            self.sheet = Some(SheetDefaults {
+                vertices: study
+                    .sheet
+                    .shape
+                    .exterior()
+                    .0
+                    .iter()
+                    .map(|point| [point.x, point.y])
+                    .collect(),
+                custom_origin: study.custom_sheet_origin.map(|point| [point.x, point.y]),
+            });
+            changed = true;
+        }
+        changed
+    }
 }
 
 struct ToolpathWork {
@@ -54,6 +156,8 @@ impl Study {
             id,
             name,
             sheet: Outline::new(rectangle(ORIGIN, xy(300.0, 200.0))),
+            custom_sheet_origin: None,
+            sheet_revision: 0,
             parts: Vec::new(),
             selected: BTreeSet::new(),
             view: View::default(),
@@ -63,6 +167,8 @@ impl Study {
             plasma: preset.settings(PlasmaSettings::default()),
             plasma_preset: PlasmaPreset::Chart(preset),
             toolpath: None,
+            toolpath_revision: 0,
+            program_end: ProgramEnd::default(),
             toolpath_error: None,
             toolpath_work: None,
             spacing: None,
@@ -72,6 +178,46 @@ impl Study {
     pub fn bounds(&self) -> Rect {
         self.parts.iter().fold(self.sheet.bounds, |bounds, part| {
             union(bounds, part.bounds())
+        })
+    }
+
+    pub fn sheet_origin(&self) -> XY {
+        self.custom_sheet_origin
+            .unwrap_or_else(|| self.sheet.bounds.min())
+    }
+
+    pub fn set_sheet_origin(&mut self, origin: Option<XY>) {
+        self.custom_sheet_origin = origin;
+        self.sheet_revision += 1;
+    }
+
+    pub fn set_sheet(&mut self, shape: geo::Polygon) {
+        self.sheet = Outline::new(shape);
+        self.set_sheet_origin(None);
+        self.invalidate_toolpath();
+    }
+
+    pub fn settings_before_edit(&self) -> StudySettingsBeforeEdit {
+        StudySettingsBeforeEdit {
+            toolpath: self.toolpath_defaults(),
+            program_end: self.program_end,
+            sheet_revision: self.sheet_revision,
+        }
+    }
+
+    fn toolpath_defaults(&self) -> Option<ToolpathDefaults> {
+        let preset = match &self.plasma_preset {
+            PlasmaPreset::Chart(preset) => DefaultPreset::Chart {
+                material: preset.material,
+                thickness_mm: preset.thickness_mm,
+            },
+            PlasmaPreset::Saved(name) => DefaultPreset::Saved(name.clone()),
+            PlasmaPreset::Custom => DefaultPreset::Custom,
+            PlasmaPreset::SelectingThickness(_) => return None,
+        };
+        Some(ToolpathDefaults {
+            settings: self.plasma,
+            preset,
         })
     }
 
@@ -312,6 +458,7 @@ impl Study {
         match result {
             Ok(path) => {
                 self.status = format!("Toolpath ready · {} cuts", path.cuts.len());
+                self.toolpath_revision += 1;
                 self.toolpath = Some(path);
             }
             Err(error) => self.report_toolpath_error(error),

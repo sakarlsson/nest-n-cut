@@ -14,6 +14,7 @@ const ROUTING_MARGIN: f64 = 0.02;
 pub(super) struct LoosePiece {
     region: Polygon,
     clearance: f64,
+    chord_error: f64,
     keepout: MultiPolygon,
     guide: MultiPolygon,
     guide_box: Polygon,
@@ -22,16 +23,19 @@ pub(super) struct LoosePiece {
 }
 
 impl LoosePiece {
-    pub fn new(region: Polygon, clearance: f64) -> Self {
+    pub fn new(region: Polygon, clearance: f64, chord_error: f64) -> Self {
         // The extra radial allowance covers the chord error of geo's rounded buffer.
-        let radius = clearance * 1.01 + 0.001;
+        let radius = (clearance + chord_error) * 1.01 + 0.001;
         let keepout = region.buffer(radius);
         let guide = region.buffer(radius + ROUTING_MARGIN);
         let guide_box = guide
             .bounding_rect()
             .expect("nonempty loose piece")
             .to_polygon();
-        let margin = xy(clearance + EPSILON, clearance + EPSILON);
+        let margin = xy(
+            clearance + chord_error + EPSILON,
+            clearance + chord_error + EPSILON,
+        );
         let expand = |bounds: Rect| Rect::new(bounds.min() - margin, bounds.max() + margin);
         let bounds = expand(region.bounding_rect().expect("nonempty loose piece"));
         let edges = region
@@ -42,6 +46,7 @@ impl LoosePiece {
         Self {
             region,
             clearance,
+            chord_error,
             keepout,
             guide,
             guide_box,
@@ -64,7 +69,8 @@ impl LoosePiece {
             self.clearance
         };
         Rect::new(bounds.min() - margin, bounds.max() + margin).intersects(&self.bounds)
-            && Euclidean.distance(&self.region, path) <= clearance + chord_error + EPSILON
+            && Euclidean.distance(&self.region, path)
+                <= clearance + self.chord_error + chord_error + EPSILON
     }
 
     pub fn clearance(&self) -> f64 {
@@ -82,7 +88,7 @@ impl LoosePiece {
                 || self.edges.iter().any(|(edge_bounds, edge)| {
                     bounds.intersects(edge_bounds)
                         && edge_bounds.intersects(&line)
-                        && Euclidean.distance(edge, &line) <= self.clearance + EPSILON
+                        && Euclidean.distance(edge, &line) <= self.clearance + self.chord_error + EPSILON
                 }))
     }
 
@@ -319,7 +325,7 @@ mod tests {
     use crate::geometry::{polygon, rectangle};
 
     fn piece(min: XY, max: XY) -> LoosePiece {
-        LoosePiece::new(rectangle(min, max), 1.0)
+        LoosePiece::new(rectangle(min, max), 1.0, 0.0)
     }
 
     fn departure(point: XY, outward: XY) -> Departure {
@@ -397,6 +403,7 @@ mod tests {
             ])
             .unwrap(),
             1.0,
+            0.0,
         );
         let latest = piece(xy(8.0, 10.0), xy(11.0, 14.0));
         let stock = Rect::new(xy(0.0, 0.0), xy(30.0, 30.0));
@@ -444,7 +451,7 @@ mod tests {
             .flat_map(|x| points.map(|y| xy(x, y)))
             .collect();
         for clearance in [0.0, 1.0] {
-            let obstacle = LoosePiece::new(region.clone(), clearance);
+            let obstacle = LoosePiece::new(region.clone(), clearance, 0.0);
             for &start in &points {
                 for &end in &points {
                     let line = Line::new(start, end);
@@ -472,7 +479,7 @@ mod tests {
             xy(0.0, 10.0),
         ])
         .unwrap();
-        let loose = LoosePiece::new(region, 1.0);
+        let loose = LoosePiece::new(region, 1.0, 0.0);
         let edge = departure(xy(3.0, 6.0), xy(1.0, 0.0));
         assert!(loose.allows_departure(edge, xy(5.0, 12.0)));
         assert!(!loose.allows_departure(edge, xy(12.0, 6.0)));

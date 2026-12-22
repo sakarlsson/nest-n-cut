@@ -11,12 +11,13 @@ use eframe::egui::{
 
 use crate::{
     api::{self, ImportStudy, ImportTarget},
+    gcode_panel::GcodePanel,
     geometry::{Profile, XY},
     import::dxf_profiles,
     inbox,
     nesting::{Algorithm, MAX_SPACING, NestSettings},
     settings,
-    study::{Study, paste_parts},
+    study::{Study, StudyDefaults, paste_parts},
     task_panel::{self, TaskAction, task_field, task_inputs, task_section, task_study_name},
     toolpath_panel::ToolpathPanel,
     viewport::{self, ACCENT, MUTED, Tool},
@@ -42,7 +43,11 @@ pub struct App {
     settings_error: Option<String>,
     import_folder_path: Option<PathBuf>,
     last_import_folder: Option<PathBuf>,
+    study_defaults: StudyDefaults,
+    study_defaults_path: Option<PathBuf>,
+    study_defaults_error: Option<String>,
     toolpath_panel: ToolpathPanel,
+    gcode_panel: GcodePanel,
     #[cfg(target_os = "linux")]
     spacemouse: Option<crate::spacemouse::SpaceMouse>,
 }
@@ -72,9 +77,25 @@ impl App {
         let import_folder_path = settings::import_folder_path();
         let last_import_folder = import_folder_path
             .as_deref()
-            .and_then(|path| settings::load_import_folder(path).ok().flatten());
+            .and_then(|path| settings::load_folder(path).ok().flatten());
+        let study_defaults_path = settings::study_defaults_path();
+        let (study_defaults, study_defaults_error) = match study_defaults_path
+            .as_deref()
+            .map(settings::load_study_defaults)
+        {
+            Some(Ok(defaults)) => (defaults, None),
+            Some(Err(error)) => (
+                StudyDefaults::default(),
+                Some(format!("Could not load study defaults · {error}")),
+            ),
+            None => (
+                StudyDefaults::default(),
+                Some("Could not locate a settings directory for study defaults".into()),
+            ),
+        };
+        let first = study_defaults.new_study(1, default_study_name(1));
         let mut app = Self {
-            studies: vec![Study::new(1, "Study 1".into())],
+            studies: vec![first],
             active: 0,
             next_id: 2,
             clipboard: Vec::new(),
@@ -87,7 +108,11 @@ impl App {
             settings_error,
             import_folder_path,
             last_import_folder,
+            study_defaults,
+            study_defaults_path,
+            study_defaults_error,
             toolpath_panel: ToolpathPanel::new(),
+            gcode_panel: GcodePanel::new(),
             #[cfg(target_os = "linux")]
             spacemouse: crate::spacemouse::SpaceMouse::start(ctx.clone()),
         };
@@ -104,10 +129,10 @@ impl App {
     fn new_study(&mut self, name: Option<String>) -> &mut Study {
         let id = self.next_id;
         self.next_id += 1;
-        self.studies.push(Study::new(
-            id,
-            name.unwrap_or_else(|| format!("Study {id}")),
-        ));
+        self.studies.push(
+            self.study_defaults
+                .new_study(id, name.unwrap_or_else(|| default_study_name(id))),
+        );
         self.active = self.studies.len() - 1;
         &mut self.studies[self.active]
     }
@@ -233,7 +258,7 @@ impl App {
                 }
             });
             ribbon_separator(ui);
-            ribbon_group(ui, "Sheet", 140.0, |ui| {
+            ribbon_group(ui, "Sheet", 205.0, |ui| {
                 if command(
                     ui,
                     Icon::Rectangle,
@@ -257,6 +282,19 @@ impl App {
                     study.status =
                         "Click vertices. Click the first vertex or press Enter to finish".into();
                 }
+                if command(
+                    ui,
+                    Icon::Origin,
+                    "Origin",
+                    "Click to place G-code XY zero. Right-click the canvas to reset it.",
+                    editable,
+                    study.view.tool == Tool::Origin,
+                ) {
+                    study.view.set_tool(Tool::Origin);
+                    study.status =
+                        "Click to set the sheet origin · Right-click to reset · Esc to cancel"
+                            .into();
+                }
             });
             ribbon_separator(ui);
             ribbon_group(ui, "Arrange", 309.0, |ui| {
@@ -272,6 +310,7 @@ impl App {
                     if self.nest_panel_open {
                         self.toolpath_panel.open = false;
                         self.entry_panel_open = false;
+                        self.gcode_panel.open = false;
                     }
                 }
                 if command(
@@ -316,7 +355,7 @@ impl App {
                 }
             });
             ribbon_separator(ui);
-            ribbon_group(ui, "Cutting", 150.0, |ui| {
+            ribbon_group(ui, "Cutting", 205.0, |ui| {
                 if command(
                     ui,
                     Icon::EntryPoint,
@@ -329,6 +368,7 @@ impl App {
                     if self.entry_panel_open {
                         self.nest_panel_open = false;
                         self.toolpath_panel.open = false;
+                        self.gcode_panel.open = false;
                         study.view.set_tool(Tool::EntryPoints { remove: false });
                     }
                 }
@@ -344,6 +384,22 @@ impl App {
                     if self.toolpath_panel.open {
                         self.nest_panel_open = false;
                         self.entry_panel_open = false;
+                        self.gcode_panel.open = false;
+                    }
+                }
+                if command(
+                    ui,
+                    Icon::Gcode,
+                    "G-code",
+                    "Review and save the active study's Mach3 program",
+                    true,
+                    self.gcode_panel.open,
+                ) {
+                    self.gcode_panel.open = !self.gcode_panel.open;
+                    if self.gcode_panel.open {
+                        self.nest_panel_open = false;
+                        self.entry_panel_open = false;
+                        self.toolpath_panel.open = false;
                     }
                 }
             });
@@ -417,7 +473,7 @@ impl App {
             self.last_import_folder = Some(directory.to_owned());
             self.import_folder_path
                 .as_deref()
-                .map(|path| settings::save_import_folder(path, directory))
+                .map(|path| settings::save_folder(path, directory))
         });
         self.import_files(paths);
         if let Some(Err(error)) = save_result {
@@ -678,9 +734,15 @@ impl App {
                         ui.spinner();
                     }
                     let warning = study.spacing_warning();
-                    let message = warning.unwrap_or(&study.status);
+                    let message = self
+                        .study_defaults_error
+                        .as_deref()
+                        .or(warning)
+                        .unwrap_or(&study.status);
                     let mut status = RichText::new(message).size(12.0);
-                    if warning.is_some() {
+                    if self.study_defaults_error.is_some() {
+                        status = status.color(Color32::LIGHT_RED);
+                    } else if warning.is_some() {
                         status = status.color(viewport::SPACING_WARNING);
                     }
                     ui.add(egui::Label::new(status).truncate())
@@ -714,6 +776,7 @@ impl App {
             )
             .show(ctx, |ui| sidebar(ui, &mut self.studies[self.active]));
 
+        let defaults_before_edit = self.studies[self.active].settings_before_edit();
         let canvas = egui::CentralPanel::default()
             .frame(Frame::NONE)
             .show(ctx, |ui| {
@@ -729,7 +792,29 @@ impl App {
         self.entry_panel(ctx, canvas);
         self.toolpath_panel
             .show(ctx, canvas, &mut self.studies[self.active]);
-        self.shortcuts(ctx, pointer);
+        self.gcode_panel
+            .show(ctx, canvas, &mut self.studies[self.active]);
+        if self
+            .study_defaults
+            .update(defaults_before_edit, &self.studies[self.active])
+            && let Some(path) = self.study_defaults_path.as_deref()
+        {
+            self.study_defaults_error = settings::save_study_defaults(path, &self.study_defaults)
+                .err()
+                .map(|error| format!("Could not save study defaults · {error}"));
+            if self.study_defaults_error.is_some() {
+                ctx.request_repaint();
+            }
+        }
+        let saving = self.gcode_panel.saving();
+        if let Some((id, message)) = self.gcode_panel.show_save_dialog(ctx)
+            && let Some(study) = self.studies.iter_mut().find(|study| study.id == id)
+        {
+            study.status = message;
+        }
+        if !saving {
+            self.shortcuts(ctx, pointer);
+        }
     }
 }
 
@@ -790,6 +875,17 @@ fn nesting_task_contents(
             .then(|| "Import profiles before running nesting".into()),
         busy: study.nesting.is_some().then_some("Nesting profiles…"),
     }
+}
+
+fn default_study_name(mut id: u64) -> String {
+    let mut letters = Vec::new();
+    while id > 0 {
+        id -= 1;
+        letters.push(char::from(b'a' + (id % 26) as u8));
+        id /= 26;
+    }
+    let suffix: String = letters.into_iter().rev().collect();
+    format!("study-{suffix}")
 }
 
 fn display_name(path: &Path) -> String {
@@ -1023,9 +1119,11 @@ pub(crate) enum Icon {
     Select,
     Rectangle,
     Polygon,
+    Origin,
     Nest,
     EntryPoint,
     Toolpath,
+    Gcode,
     Rotate,
     Cut,
     Copy,
@@ -1080,6 +1178,11 @@ impl Icon {
                 (8.0, 7.0),
                 (-8.0, 7.0),
             ]),
+            Self::Origin => {
+                circle(0.0, 0.0, 5.0);
+                line(&[(-8.0, 0.0), (8.0, 0.0)]);
+                line(&[(0.0, -8.0), (0.0, 8.0)]);
+            }
             Self::Nest => {
                 box_at(-8.0, -8.0, 16.0, 16.0);
                 box_at(-4.5, 0.0, 3.0, 4.5);
@@ -1101,6 +1204,11 @@ impl Icon {
                     (-6.0, -7.0),
                 ]);
                 line(&[(-2.0, -10.0), (-6.0, -7.0), (-2.0, -4.0)]);
+            }
+            Self::Gcode => {
+                line(&[(-3.0, -6.0), (-8.0, 0.0), (-3.0, 6.0)]);
+                line(&[(3.0, -6.0), (8.0, 0.0), (3.0, 6.0)]);
+                line(&[(2.0, -8.0), (-2.0, 8.0)]);
             }
             Self::Rotate => {
                 line(&[
@@ -1209,9 +1317,94 @@ mod tests {
             settings_error: None,
             import_folder_path: None,
             last_import_folder: None,
+            study_defaults: StudyDefaults::default(),
+            study_defaults_path: None,
+            study_defaults_error: None,
             toolpath_panel: ToolpathPanel::default(),
+            gcode_panel: GcodePanel::default(),
             #[cfg(target_os = "linux")]
             spacemouse: None,
+        }
+    }
+
+    #[test]
+    fn unnamed_studies_count_through_lowercase_letter_suffixes() {
+        let mut app = test_app();
+        assert_eq!(default_study_name(1), "study-a");
+        assert_eq!(app.new_study(None).name, "study-b");
+        assert_eq!(default_study_name(26), "study-z");
+        assert_eq!(default_study_name(27), "study-aa");
+        assert_eq!(default_study_name(52), "study-az");
+        assert_eq!(default_study_name(53), "study-ba");
+    }
+
+    #[test]
+    fn edits_in_the_workspace_are_saved_for_the_next_study() {
+        let ctx = egui::Context::default();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("study-defaults.json");
+        let mut app = test_app();
+        app.study_defaults_path = Some(path.clone());
+        let frame = |app: &mut App, events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1250.0, 820.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| app.show(ctx),
+            )
+        };
+        let click = |app: &mut App, pos| {
+            frame(app, vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                frame(
+                    app,
+                    vec![egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                );
+            }
+        };
+        let click_label = |app: &mut App, label| {
+            let pos = frame(app, vec![])
+                .shapes
+                .iter()
+                .rev()
+                .find_map(|clipped| match &clipped.shape {
+                    Shape::Text(text) if text.galley.text() == label => {
+                        let pos = text.pos + text.galley.size() / 2.0;
+                        clipped.clip_rect.contains(pos).then_some(pos)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("Missing UI label {label:?}"));
+            click(app, pos);
+        };
+
+        frame(&mut app, vec![]);
+        click_label(&mut app, "Origin");
+        click(&mut app, Pos2::new(500.0, 400.0));
+        let origin = app.studies[0].sheet_origin();
+        assert_ne!(origin, ORIGIN);
+        click_label(&mut app, "Toolpath");
+        click_label(&mut app, "Leads");
+        click_label(&mut app, "Lead-in");
+        assert!(!app.studies[0].plasma.lead_in_enabled);
+        click_label(&mut app, "G-code");
+        click_label(&mut app, "Final retract");
+        assert!(app.studies[0].program_end.retract);
+
+        let reloaded = settings::load_study_defaults(&path).unwrap();
+        let startup = reloaded.new_study(1, "Study 1".into());
+        let next = app.new_study(None);
+        for study in [&startup, next] {
+            assert_eq!(study.sheet_origin(), origin);
+            assert!(study.program_end.retract);
+            assert!(!study.plasma.lead_in_enabled);
         }
     }
 
@@ -1294,27 +1487,21 @@ mod tests {
 
         let mut app = test_app();
         app.import_folder_path = Some(preference.clone());
-        assert_eq!(settings::load_import_folder(&preference).unwrap(), None);
+        assert_eq!(settings::load_folder(&preference).unwrap(), None);
 
         app.import_picked_files(vec![first.join("part.dxf")]);
         assert_eq!(app.studies[0].parts.len(), 1);
         assert_eq!(app.last_import_folder.as_deref(), Some(first.as_path()));
         assert_eq!(
-            settings::load_import_folder(&preference).unwrap(),
+            settings::load_folder(&preference).unwrap(),
             Some(first.clone())
         );
 
         app.import_files(vec![second.join("part.dxf")]);
-        assert_eq!(
-            settings::load_import_folder(&preference).unwrap(),
-            Some(first)
-        );
+        assert_eq!(settings::load_folder(&preference).unwrap(), Some(first));
 
         app.import_picked_files(vec![second.join("part.dxf")]);
-        assert_eq!(
-            settings::load_import_folder(&preference).unwrap(),
-            Some(second)
-        );
+        assert_eq!(settings::load_folder(&preference).unwrap(), Some(second));
     }
 
     #[test]

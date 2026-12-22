@@ -1,6 +1,8 @@
 mod api;
 mod app;
 mod cut_data;
+mod gcode;
+mod gcode_panel;
 mod geometry;
 mod import;
 mod inbox;

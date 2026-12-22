@@ -3,12 +3,12 @@ use std::{cmp::Ordering, rc::Rc};
 use geo::{BoundingRect, Distance, Euclidean, Intersects, Line, LineString, Point, Polygon, Rect};
 
 use super::{
-    ARC_TOLERANCE, ContourCut, ContourKind, CutProfile, Footprint, PlasmaSettings, Segment, Start,
-    Toolpath, TravelMode, Traverse, contour_starts, distance,
+    ARC_TOLERANCE, ContourCut, ContourKind, CutProfile, Footprint, PlasmaSettings, Start, Toolpath,
+    TravelMode, Traverse, contour_starts, curves, distance,
     neighbors::Graph,
     routing::{Departure, LoosePiece, Router, Waypoints},
 };
-use crate::geometry::{Outline, Profile, ProfileContour, XY, xy};
+use crate::geometry::{CurveEdge, Outline, Profile, ProfileContour, XY, left_of, xy};
 
 struct Contour {
     owner: usize,
@@ -16,7 +16,9 @@ struct Contour {
     kind: ContourKind,
     hole_index: Option<usize>,
     ring: LineString,
+    edges: Vec<CurveEdge>,
     bounds: Rect,
+    chord_error: f64,
     loose: LoosePiece,
     starts: Vec<Start>,
 }
@@ -31,20 +33,16 @@ impl Contour {
     }
 
     fn outward(&self, start: &Start) -> XY {
-        let edge_index = (start.edge + start.contour_vertices) % (self.ring.0.len() - 1);
-        let edge = self.ring.0[edge_index + 1] - self.ring.0[edge_index];
-        let exterior_normal = match self.kind {
-            ContourKind::Outside => xy(-edge.y, edge.x),
-            ContourKind::Hole => xy(edge.y, -edge.x),
-        };
-        exterior_normal / edge.x.hypot(edge.y)
+        let edge_index = (start.edge + start.contour_vertices) % self.edges.len();
+        let left = left_of(self.edges[edge_index].tangent(start.end_fraction));
+        match self.kind {
+            ContourKind::Outside => left,
+            ContourKind::Hole => left * -1.0,
+        }
     }
 
     fn cut(&self, start: &Start) -> ContourCut {
-        let contour = start
-            .contour_points(&self.ring)
-            .map(|to| Segment::Line { to })
-            .collect();
+        let contour = curves::joined(start.contour_segments(&self.edges));
         ContourCut {
             part_index: self.part_index,
             kind: self.kind,
@@ -57,7 +55,7 @@ impl Contour {
 
     fn released_piece(&self, start: usize) -> &LoosePiece {
         self.starts[start]
-            .released_piece(&self.ring, self.loose.clearance())
+            .released_piece(&self.edges, self.loose.clearance())
             .unwrap_or(&self.loose)
     }
 }
@@ -145,8 +143,11 @@ pub(super) fn plan(
                 ContourKind::Outside => ProfileContour::Outside,
             };
             let manual_entry = footprint.entries.get(&contour_key).copied();
+            let edges = footprint.cut_edges(contour_key, ring);
+            let chord_error = footprint.chord_error(contour_key);
             let starts = contour_starts(
                 ring,
+                &edges,
                 &sheet.shape,
                 footprints,
                 owner,
@@ -198,8 +199,10 @@ pub(super) fn plan(
                 kind,
                 hole_index,
                 ring: ring.clone(),
+                edges,
                 bounds,
-                loose: LoosePiece::new(region, settings.xy_clearance),
+                chord_error,
+                loose: LoosePiece::new(region, settings.xy_clearance, chord_error),
                 starts,
             });
         }
@@ -590,7 +593,12 @@ fn search(
                 blocked_contour.get_or_insert(index);
                 let contour = &contours[index];
                 if released.iter().any(|&(piece, ignore_clearance)| {
-                    piece.blocks_cut(&contour.ring, contour.bounds, 0.0, ignore_clearance)
+                    piece.blocks_cut(
+                        &contour.ring,
+                        contour.bounds,
+                        contour.chord_error,
+                        ignore_clearance,
+                    )
                 }) {
                     continue;
                 }

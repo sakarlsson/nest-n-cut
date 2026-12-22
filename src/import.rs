@@ -1,9 +1,12 @@
-use std::{collections::HashMap, io::Read};
+use std::{
+    collections::{BTreeMap, HashMap},
+    io::Read,
+};
 
 use dxf::{Drawing, Point, Vector, entities::EntityType, enums::Units};
 use geo::{Area, Intersects, Polygon, Relate, Validation};
 
-use crate::geometry::{Profile, XY, polygon, xy};
+use crate::geometry::{CurveEdge, Profile, ProfileContour, Segment, XY, polygon, xy};
 
 const JOIN_TOLERANCE: f64 = 0.001;
 const CURVE_TOLERANCE: f64 = 0.025;
@@ -19,7 +22,8 @@ pub fn dxf_profiles(name: &str, input: &mut impl Read) -> Result<Vec<Profile>, S
         .filter(|entity| !entity.common.is_in_paper_space)
     {
         use EntityType::*;
-        let path = match &entity.specific {
+        let mut curves = Vec::new();
+        let points = match &entity.specific {
             Line(line) => {
                 if ((line.p2.z - line.p1.z) * scale).abs() > JOIN_TOLERANCE {
                     return Err("LINE is tilted away from the XY plane".into());
@@ -29,23 +33,44 @@ pub fn dxf_profiles(name: &str, input: &mut impl Read) -> Result<Vec<Profile>, S
             Arc(arc) => {
                 let sign = normal_sign(&arc.normal)?;
                 let radius = arc.radius * scale;
-                ellipse(
-                    point(&arc.center),
+                let center = point(&arc.center);
+                let sweep = (arc.end_angle - arc.start_angle).to_radians();
+                let points = ellipse(
+                    center,
                     xy(radius, 0.0),
                     xy(0.0, radius),
                     arc.start_angle.to_radians(),
-                    (arc.end_angle - arc.start_angle).to_radians(),
-                )?
-                .into_iter()
-                .map(|p| xy(sign * p.x, p.y))
-                .collect()
+                    sweep,
+                )?;
+                curves.push(CurveEdge {
+                    start: points[0],
+                    movement: Segment::Arc {
+                        to: *points.last().unwrap(),
+                        center,
+                        sweep: ellipse_sweep(sweep).to_degrees(),
+                    },
+                });
+                reflect(points, &mut curves, sign)
             }
             Circle(circle) => {
                 let sign = normal_sign(&circle.normal)?;
                 let radius = circle.radius * scale;
                 let center = point(&circle.center);
+                let center = xy(sign * center.x, center.y);
+                let east = center + xy(radius, 0.0);
+                let west = center - xy(radius, 0.0);
+                for (start, to) in [(east, west), (west, east)] {
+                    curves.push(CurveEdge {
+                        start,
+                        movement: Segment::Arc {
+                            to,
+                            center,
+                            sweep: 180.0,
+                        },
+                    });
+                }
                 ellipse(
-                    xy(sign * center.x, center.y),
+                    center,
                     xy(radius, 0.0),
                     xy(0.0, radius),
                     0.0,
@@ -73,10 +98,8 @@ pub fn dxf_profiles(name: &str, input: &mut impl Read) -> Result<Vec<Profile>, S
                     .vertices
                     .iter()
                     .map(|v| (xy(v.x * scale, v.y * scale), v.bulge));
-                polyline(points.collect(), line.is_closed())?
-                    .into_iter()
-                    .map(|p| xy(sign * p.x, p.y))
-                    .collect()
+                let points = polyline(points.collect(), line.is_closed(), &mut curves)?;
+                reflect(points, &mut curves, sign)
             }
             Polyline(line) => {
                 if line.flags & 126 != 0 {
@@ -84,10 +107,8 @@ pub fn dxf_profiles(name: &str, input: &mut impl Read) -> Result<Vec<Profile>, S
                 }
                 let sign = normal_sign(&line.normal)?;
                 let points = line.vertices().map(|v| (point(&v.location), v.bulge));
-                polyline(points.collect(), line.is_closed())?
-                    .into_iter()
-                    .map(|p| xy(sign * p.x, p.y))
-                    .collect()
+                let points = polyline(points.collect(), line.is_closed(), &mut curves)?;
+                reflect(points, &mut curves, sign)
             }
             Text(_)
             | MText(_)
@@ -102,7 +123,7 @@ pub fn dxf_profiles(name: &str, input: &mut impl Read) -> Result<Vec<Profile>, S
             _ => return Err("The DXF contains an unsupported drawing entity".into()),
         };
 
-        if path.iter().any(|point| {
+        if points.iter().any(|point| {
             !point.x.is_finite()
                 || !point.y.is_finite()
                 || point.x.abs() > 1e9
@@ -110,7 +131,8 @@ pub fn dxf_profiles(name: &str, input: &mut impl Read) -> Result<Vec<Profile>, S
         }) {
             return Err("DXF coordinates must be finite and within ±1 billion mm".into());
         }
-        paths.push(path);
+        let curves = (!matches!(&entity.specific, EntityType::Ellipse(_))).then_some(curves);
+        paths.push(SampledPath::new(points, curves));
     }
 
     let contours = stitch(paths)?;
@@ -119,13 +141,13 @@ pub fn dxf_profiles(name: &str, input: &mut impl Read) -> Result<Vec<Profile>, S
     Ok(shapes
         .into_iter()
         .enumerate()
-        .map(|(index, shape)| {
+        .map(|(index, (shape, curves))| {
             let label = if multiple {
                 format!("{name} · {}", index + 1)
             } else {
                 name.to_owned()
             };
-            Profile::new(&label, shape)
+            Profile::new(&label, shape).with_curves(curves)
         })
         .collect())
 }
@@ -167,13 +189,30 @@ fn normal_sign(normal: &Vector) -> Result<f64, String> {
     }
 }
 
-fn ellipse(center: XY, major: XY, minor: XY, start: f64, sweep: f64) -> Result<Vec<XY>, String> {
+fn reflect(points: Vec<XY>, curves: &mut [CurveEdge], sign: f64) -> Vec<XY> {
+    let reflect = |p: XY| xy(sign * p.x, p.y);
+    if sign < 0.0 {
+        for curve in curves {
+            *curve = curve.map(reflect);
+            if let Segment::Arc { sweep, .. } = &mut curve.movement {
+                *sweep = -*sweep;
+            }
+        }
+    }
+    points.into_iter().map(reflect).collect()
+}
+
+fn ellipse_sweep(sweep: f64) -> f64 {
     let tau = std::f64::consts::TAU;
-    let sweep = if (sweep.abs() - tau).abs() < 1e-9 {
+    if (sweep.abs() - tau).abs() < 1e-9 {
         tau
     } else {
         sweep.rem_euclid(tau)
-    };
+    }
+}
+
+fn ellipse(center: XY, major: XY, minor: XY, start: f64, sweep: f64) -> Result<Vec<XY>, String> {
+    let sweep = ellipse_sweep(sweep);
     let radius = major.x.hypot(major.y).max(minor.x.hypot(minor.y));
     sample(radius, sweep, |fraction| {
         let (sin, cos) = (start + fraction * sweep).sin_cos();
@@ -197,7 +236,11 @@ fn sample(radius: f64, sweep: f64, point: impl Fn(f64) -> XY) -> Result<Vec<XY>,
         .collect())
 }
 
-fn polyline(points: Vec<(XY, f64)>, closed: bool) -> Result<Vec<XY>, String> {
+fn polyline(
+    points: Vec<(XY, f64)>,
+    closed: bool,
+    curves: &mut Vec<CurveEdge>,
+) -> Result<Vec<XY>, String> {
     if points.len() < 2 {
         return Err("DXF contains a polyline with fewer than two vertices".into());
     }
@@ -217,12 +260,22 @@ fn polyline(points: Vec<(XY, f64)>, closed: bool) -> Result<Vec<XY>, String> {
             let initial = arm.y.atan2(arm.x);
             let sweep = 4.0 * bulge.atan();
             let radius = arm.x.hypot(arm.y);
+            curves.push(CurveEdge {
+                start,
+                movement: Segment::Arc {
+                    to: end,
+                    center,
+                    sweep: sweep.to_degrees(),
+                },
+            });
             let mut arc = sample(radius, sweep, |t| {
                 let (sin, cos) = (initial + sweep * t).sin_cos();
                 center + xy(radius * cos, radius * sin)
             })?;
             arc.pop();
             path.extend(arc.into_iter().skip(1));
+        } else {
+            curves.push(CurveEdge::line(start, end));
         }
         path.push(end);
     }
@@ -240,19 +293,48 @@ fn bin(p: XY) -> (i64, i64) {
     )
 }
 
-fn stitch(mut paths: Vec<Vec<XY>>) -> Result<Vec<Polygon>, String> {
+#[derive(Default)]
+struct SampledPath {
+    points: Vec<XY>,
+    curves: Option<Vec<CurveEdge>>,
+}
+
+impl SampledPath {
+    fn new(points: Vec<XY>, mut curves: Option<Vec<CurveEdge>>) -> Self {
+        if let Some(curves) = &mut curves
+            && curves.is_empty()
+        {
+            curves.extend(points.windows(2).map(|p| CurveEdge::line(p[0], p[1])));
+        }
+        Self { points, curves }
+    }
+
+    fn closed(mut self) -> Result<ImportedRing, String> {
+        self.points.pop();
+        Ok(ImportedRing {
+            shape: polygon(self.points)?,
+            curves: self.curves.unwrap_or_default(),
+        })
+    }
+}
+
+struct ImportedRing {
+    shape: Polygon,
+    curves: Vec<CurveEdge>,
+}
+
+fn stitch(mut paths: Vec<SampledPath>) -> Result<Vec<ImportedRing>, String> {
     let mut rings = Vec::new();
     let mut ends = HashMap::<_, Vec<(usize, bool)>>::new();
     for (index, path) in paths.iter_mut().enumerate() {
-        path.dedup_by(|a, b| close(*a, *b));
-        if path.len() < 2 {
+        path.points.dedup_by(|a, b| close(*a, *b));
+        if path.points.len() < 2 {
             return Err("DXF contains a zero-length contour segment".into());
         }
-        let first = path[0];
-        let last = path[path.len() - 1];
+        let first = path.points[0];
+        let last = *path.points.last().unwrap();
         if close(first, last) {
-            path.pop();
-            rings.push(polygon(std::mem::take(path))?);
+            rings.push(std::mem::take(path).closed()?);
         } else {
             ends.entry(bin(first)).or_default().push((index, false));
             ends.entry(bin(last)).or_default().push((index, true));
@@ -260,16 +342,15 @@ fn stitch(mut paths: Vec<Vec<XY>>) -> Result<Vec<Polygon>, String> {
     }
 
     for index in 0..paths.len() {
-        if paths[index].is_empty() {
+        if paths[index].points.is_empty() {
             continue;
         }
         let mut path = std::mem::take(&mut paths[index]);
-        let first = path[0];
+        let first = path.points[0];
         loop {
-            let last = path[path.len() - 1];
+            let last = *path.points.last().unwrap();
             if close(first, last) {
-                path.pop();
-                rings.push(polygon(path)?);
+                rings.push(path.closed()?);
                 break;
             }
             let (x, y) = bin(last);
@@ -280,9 +361,9 @@ fn stitch(mut paths: Vec<Vec<XY>>) -> Result<Vec<Polygon>, String> {
                 .copied()
                 .filter(|&(next, reverse)| {
                     let matched = if reverse {
-                        paths[next].last()
+                        paths[next].points.last()
                     } else {
-                        paths[next].first()
+                        paths[next].points.first()
                     };
                     matched.is_some_and(|point| close(*point, last))
                 });
@@ -296,9 +377,19 @@ fn stitch(mut paths: Vec<Vec<XY>>) -> Result<Vec<Polygon>, String> {
             }
             let mut next = std::mem::take(&mut paths[next]);
             if reverse {
-                next.reverse();
+                next.points.reverse();
+                if let Some(curves) = &mut next.curves {
+                    curves.reverse();
+                    for curve in curves {
+                        *curve = curve.reversed();
+                    }
+                }
             }
-            path.extend(next.into_iter().skip(1));
+            path.points.extend(next.points.into_iter().skip(1));
+            match (&mut path.curves, next.curves) {
+                (Some(curves), Some(mut next)) => curves.append(&mut next),
+                _ => path.curves = None,
+            }
         }
     }
     if rings.is_empty() {
@@ -307,16 +398,22 @@ fn stitch(mut paths: Vec<Vec<XY>>) -> Result<Vec<Polygon>, String> {
     Ok(rings)
 }
 
-fn assemble(mut rings: Vec<Polygon>) -> Result<Vec<Polygon>, String> {
-    rings.sort_by(|a, b| b.unsigned_area().total_cmp(&a.unsigned_area()));
+type ProfileCurves = BTreeMap<ProfileContour, Vec<CurveEdge>>;
+
+fn assemble(mut rings: Vec<ImportedRing>) -> Result<Vec<(Polygon, ProfileCurves)>, String> {
+    rings.sort_by(|a, b| b.shape.unsigned_area().total_cmp(&a.shape.unsigned_area()));
     let mut parents: Vec<Option<usize>> = vec![None; rings.len()];
     let mut depths = vec![0; rings.len()];
     for inner in 0..rings.len() {
         for outer in 0..inner {
-            if rings[outer].exterior().intersects(rings[inner].exterior()) {
+            if rings[outer]
+                .shape
+                .exterior()
+                .intersects(rings[inner].shape.exterior())
+            {
                 return Err("DXF contours cross or touch one another".into());
             }
-            if rings[outer].relate(&rings[inner]).is_contains() {
+            if rings[outer].shape.relate(&rings[inner].shape).is_contains() {
                 parents[inner] = Some(outer);
                 depths[inner] = depths[outer] + 1;
             }
@@ -328,17 +425,28 @@ fn assemble(mut rings: Vec<Polygon>) -> Result<Vec<Polygon>, String> {
         .enumerate()
         .filter(|(index, _)| depths[*index] % 2 == 0)
     {
+        let mut curves = ProfileCurves::new();
+        let mut keep_curve = |key, ring: &ImportedRing| {
+            if !ring.curves.is_empty() {
+                curves.insert(key, ring.curves.clone());
+            }
+        };
+        keep_curve(ProfileContour::Outside, ring);
         let holes = rings
             .iter()
             .enumerate()
             .filter(|(child, _)| parents[*child] == Some(index))
-            .map(|(_, hole)| hole.exterior().clone())
+            .enumerate()
+            .map(|(hole_index, (_, hole))| {
+                keep_curve(ProfileContour::Hole(hole_index), hole);
+                hole.shape.exterior().clone()
+            })
             .collect();
-        let shape = Polygon::new(ring.exterior().clone(), holes);
+        let shape = Polygon::new(ring.shape.exterior().clone(), holes);
         shape
             .check_validation()
             .map_err(|error| error.to_string())?;
-        profiles.push(shape);
+        profiles.push((shape, curves));
     }
     Ok(profiles)
 }
@@ -365,6 +473,29 @@ mod tests {
     }
 
     #[test]
+    fn preserves_separate_dxf_arc_and_circle_entities() {
+        let dxf = b"0\nSECTION\n2\nENTITIES\n0\nARC\n10\n0\n20\n0\n40\n20\n50\n0\n51\n180\n0\nLINE\n10\n20\n20\n0\n11\n-20\n21\n0\n0\nCIRCLE\n10\n0\n20\n8\n40\n4\n0\nENDSEC\n0\nEOF\n";
+        let profiles = dxf_profiles("D", &mut dxf.as_slice()).unwrap();
+        let [part] = profiles.as_slice() else {
+            panic!("A single D-shaped profile was expected");
+        };
+        let outside = part.curves(ProfileContour::Outside).unwrap();
+        assert_eq!(outside.len(), 2);
+        assert!(matches!(
+            outside[0].movement,
+            Segment::Arc { sweep: 180.0, .. }
+        ));
+        assert!(matches!(outside[1].movement, Segment::Line { .. }));
+        assert_eq!(outside[0].start, outside[1].end());
+        let hole = part.curves(ProfileContour::Hole(0)).unwrap();
+        assert_eq!(hole.len(), 2);
+        assert!(
+            hole.iter()
+                .all(|edge| matches!(edge.movement, Segment::Arc { sweep: 180.0, .. }))
+        );
+    }
+
+    #[test]
     fn joins_unordered_segments_and_keeps_islands_as_parts() {
         let segments = vec![
             vec![xy(0.0, 0.0), xy(10.0, 0.0)],
@@ -386,10 +517,14 @@ mod tests {
                 xy(4.0, 4.0),
             ],
         ];
-        let profiles = assemble(stitch(segments).unwrap()).unwrap();
+        let paths = segments
+            .into_iter()
+            .map(|points| SampledPath::new(points, Some(Vec::new())))
+            .collect();
+        let profiles = assemble(stitch(paths).unwrap()).unwrap();
         assert_eq!(profiles.len(), 2);
-        assert_eq!(profiles[0].interiors().len(), 1);
-        assert!(!profiles[0].contains(&geo::Point::new(5.0, 5.0)));
-        assert!(profiles[1].contains(&geo::Point::new(5.0, 5.0)));
+        assert_eq!(profiles[0].0.interiors().len(), 1);
+        assert!(!profiles[0].0.contains(&geo::Point::new(5.0, 5.0)));
+        assert!(profiles[1].0.contains(&geo::Point::new(5.0, 5.0)));
     }
 }

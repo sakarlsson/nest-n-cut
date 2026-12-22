@@ -73,7 +73,7 @@ Reconnect the controller to apply the rule.
 
 ## Arrange profiles
 
-- Use **Import DXF** or drop files into the app. Each new study starts with a 300 × 200 mm sheet.
+- Use **Import DXF** or drop files into the app. New studies are named `study-a`, `study-b`, and so on. They start with the last edited sheet and its origin. The initial sheet is 300 × 200 mm.
 - Use **Rectangle** and drag to draw a new boundary. For irregular stock, choose **Polygon**, click each vertex, then press Enter or click the first vertex. Backspace removes the last vertex and Esc cancels drawing. Sheet vertices snap to whole millimetres.
 - Click **Auto nest** to open the task panel. It starts on the right of the canvas. Drag its title bar to move it. Choose an algorithm, set **Part gap** and **Edge margin**, then click **Run nesting** to arrange the active study.
 - **Bottom-left grid** uses the former Python app's quarter-turn search. It tries a millimetre grid and the edges of placed profiles, and keeps cutouts clear. **Edge-guided** also tries 45° angles and profiles can fit in cutouts. Both place larger profiles first and park unfitted profiles to the right of the sheet.
@@ -82,9 +82,11 @@ Reconnect the controller to apply the rule.
 - **Cut**, **Copy**, and **Paste** work across study tabs. Keyboard paste centers the selection at the cursor when it is on the canvas. Toolbar paste centers it in the current view.
 - Scroll to zoom, middle-drag to pan, and Ctrl+left-drag or right-drag to orbit. **Top** restores the plan view and **Fit** frames the sheet and profiles.
 
-The importer reads closed planar outlines made from lines, arcs, circles, ellipses, or 2D polylines, including bulge arcs. The workspace uses millimetres and treats unitless DXFs as millimetres. Convert splines to polylines and explode block inserts before import.
+The importer reads closed planar outlines made from lines, arcs, circles, ellipses, or 2D polylines, including bulge arcs. The workspace uses millimetres and treats unitless DXFs as millimetres. Convert splines to polylines and explode block inserts before import. Nesting uses sampled outlines. Circular holes and fillets stay circular in the toolpath and G-code when their kerf offsets can be represented as valid lines and arcs. Ellipses and contours that need a polygon offset use straight segments.
 
-After placing or nesting profiles, open **Toolpath** in the ribbon, choose a **Material** and **Thickness**, and click **Calculate toolpath**. The bundled Hypertherm Powermax45 Duramax charts supply best-quality metric settings for pierce starts. The panel shows the current and consumables for the selected row. Settings are grouped under **Cut**, **Leads**, **Piercing**, and **Travel**. The planner finishes each part’s holes and outside contour as a group. It routes ordinary travel around already cut parts and hole slugs using **XY clearance** and lifts to **Travel retract**. Orbit view shows the lift, travel, and descent. Moves that need **High retract** are shown in pink. **Save as preset** adds the current settings to the shared catalog. Study settings and previews are held in memory. G-code export is deferred.
+After placing or nesting profiles, open **Toolpath** in the ribbon, choose a **Material** and **Thickness**, and click **Calculate toolpath**. The bundled Hypertherm Powermax45 Duramax charts supply best-quality metric settings for pierce starts. The panel shows the current and consumables for the selected row. Settings are grouped under **Cut**, **Leads**, **Piercing**, and **Travel**. The planner finishes each part’s holes and outside contour as a group. It routes ordinary travel around already cut parts and hole slugs using **XY clearance** and lifts to **Travel retract**. Orbit view shows the lift, travel, and descent. Moves that need **High retract** are shown in pink. **Save as preset** adds the current settings to the shared catalog.
+
+The latest Toolpath settings, G-code final retract settings, and sheet boundary and origin become defaults for the next new study, including the first study after restarting. Studies already open keep their own copies of these defaults. Mach3 machine setup is shared across studies and saved separately.
 
 Enable **Lead-in** and **Lead-out** independently on the **Leads** tab. Both arcs use **Lead speed**. With the lead-in off, the torch pierces on the contour. A lead-out is shown in purple and arcs into the waste. With both leads on, set **Early end** above zero to leave the contour that many millimetres before the lead-in join. The planner requires the lead-out to cross the lead-in in the waste and continues up to 0.25 mm past the crossing, within the configured lead-out angle. At 0 mm, the lead-out begins after the full contour.
 
@@ -94,9 +96,21 @@ In the Toolpath Planner, choose **Toggle cuts** and click a hole or an outside e
 
 Open **Entry points** in the ribbon and click an outside edge, hole, or slot to set where the torch joins that contour. A second click on the same contour moves its point. Use **Remove point** and click an edge to clear just that contour, or **Clear selected** to clear all points on the selected profiles. Points stay visible and follow profiles when moved, rotated, nested, or copied. The Toolpath Planner applies kerf compensation to these points and chooses its own entries for the other contours. If the selected point leaves too little room for the leads, move or remove it and recalculate.
 
+## Export Mach3 G-code
+
+The canvas marks the sheet origin as **XY 0,0**. It starts at the lower-left corner of the sheet’s bounding box. Click **Origin** in the **Sheet** group, then click the canvas to place it on the nearest millimetre. Right-click while the tool is active to restore the default. G-code coordinates use this point as G54 XY zero, with positive X to the right and positive Y up in plan view.
+
+Open **G-code** in the ribbon to review the active study’s calculated toolpath as a Mach3 plasma program. **Probe limit** defaults to **Z−100 mm** and **Probe feed** to **400 mm/min**, matching the [Fusion sample](example-g-code/huvdetalj-4.tap). Set **Dwell unit** to match Mach3’s G04 setting. The program begins with a Z-only move to **Travel retract**. Check the starting work coordinates and machine Z limits before running the program.
+
+The program keeps the planned cut order, leads, travel waypoints, and high retracts. After each probe it uses the measured contact Z and the toolpath’s **Touch calibration** to move directly to **Pierce height**. Turn on **Final retract** to lift straight up after the last torch-off. Its default height is **200 mm** above the last probed sheet surface. With the box unchecked, the program finishes at **Travel retract**.
+
+Click **Save .tap** to open the in-app folder picker. Choose a folder and save the previewed program as `study-a-1.tap`, `study-a-2.tap`, and so on. The next version is one higher than the highest already in that folder for the study. Nest & Cut remembers the last export folder. Recalculate after changing the study or toolpath settings. Check the program in the controller simulator before cutting. [Mach3 programming reference](https://www.machsupport.com/ftp/Docs/Mach3Mill_1.84.pdf)
+
 ## Send faces from SolidCraft
 
-Open Nest & Cut and select the study that should receive the parts. In SolidCraft, select one or more flat faces and choose **File → Send Faces to Nest & Cut**. The command also appears in the **Plugins** group on the **Model** ribbon. Confirm the face selection and run it. Each send adds profiles to the study active when Nest & Cut receives them, so you can keep adding faces to the same tab.
+Open Nest & Cut and select the study that should receive the parts. In SolidCraft, select one or more faces and choose **File → Send Faces to Nest & Cut**. The command also appears in the **Plugins** group on the **Model** ribbon. Confirm the face selection and run it. Each send adds profiles to the study active when Nest & Cut receives them, so you can keep adding faces to the same tab.
+
+Flat faces are sent directly. Cylindrical and conical faces with circular ends and straight sides unroll at the selected surface’s radius. Full cylindrical walls can also preserve closed holes made by cylindrical bores. The plugin uses the existing seam when it clears the holes and otherwise looks for a straight seam that does. Hole curves are exported as DXF polylines with a 0.005 mm chord target. The unroll adds no material or seam allowance.
 
 To install the SolidCraft plugin, build its ZIP with `bash solidcraft-plugin/build.sh`, then install `target/solidcraft-plugin/selected-faces-dxf.zip` from SolidCraft’s Plugins settings. When SolidCraft asks for the inbox folder, select `$XDG_DATA_HOME/nest-n-cut/inbox` or `~/.local/share/nest-n-cut/inbox` if `XDG_DATA_HOME` is unset. Nest & Cut creates the folder at launch. If you start Nest & Cut with `--inbox DIRECTORY`, grant the plugin that folder instead. See the [SolidCraft plugin guide](https://docs.solidcraft.io/dev/plugins.html) for installation details.
 

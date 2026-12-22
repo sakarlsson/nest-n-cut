@@ -1,12 +1,12 @@
 use std::cell::OnceCell;
 
-use geo::{BoundingRect, Intersects, Line, LineString, Point, Polygon, Rect, Relate};
+use geo::{BoundingRect, Intersects, LineString, Point, Polygon, Rect, Relate};
 
 use super::{
-    ARC_TOLERANCE, CutProfile, PlasmaSettings, Segment, distance,
+    ARC_TOLERANCE, CutProfile, PlasmaSettings, Segment, curves, distance,
     routing::{EPSILON, LoosePiece},
 };
-use crate::geometry::{XY, rotate, xy};
+use crate::geometry::{CurveEdge, XY, left_of, rotate};
 
 const CROSSOVER_OVERRUN: f64 = 0.25;
 
@@ -35,35 +35,32 @@ impl Lead {
 
 pub(super) struct Start {
     pub edge: usize,
+    pub entry_fraction: f64,
     pub pierce: XY,
     pub lead_in: Option<Lead>,
     pub contour_vertices: usize,
     pub contour_end: XY,
+    pub end_fraction: f64,
     pub lead_out: Option<Lead>,
     crossover: Option<Crossover>,
     released_piece: OnceCell<Box<LoosePiece>>,
 }
 
 impl Start {
-    pub fn contour_points<'a>(&self, ring: &'a LineString) -> impl Iterator<Item = XY> + 'a {
-        let vertices = &ring.0[1..];
-        let mut previous = self
-            .lead_in
-            .as_ref()
-            .map_or(self.contour_end, |lead| lead.movement.end());
-        vertices[self.edge..]
-            .iter()
-            .chain(&vertices[..self.edge])
-            .take(self.contour_vertices)
-            .copied()
-            .chain(std::iter::once(self.contour_end))
-            .filter(move |&point| {
-                if point == previous {
-                    return false;
-                }
-                previous = point;
-                true
-            })
+    pub fn contour_segments<'a>(
+        &'a self,
+        edges: &'a [CurveEdge],
+    ) -> impl Iterator<Item = Segment> + 'a {
+        (0..=self.contour_vertices).filter_map(move |step| {
+            let edge = edges[(self.edge + step) % edges.len()];
+            let from = if step == 0 { self.entry_fraction } else { 0.0 };
+            let to = if step == self.contour_vertices {
+                self.end_fraction
+            } else {
+                1.0
+            };
+            (to > from).then(|| edge.slice(from, to))
+        })
     }
 
     pub fn exit(&self) -> XY {
@@ -72,7 +69,7 @@ impl Start {
             .map_or(self.contour_end, |lead| lead.movement.end())
     }
 
-    pub fn released_piece(&self, ring: &LineString, clearance: f64) -> Option<&LoosePiece> {
+    pub fn released_piece(&self, edges: &[CurveEdge], clearance: f64) -> Option<&LoosePiece> {
         let cross = self.crossover?;
         Some(self.released_piece.get_or_init(|| {
             // The piece separates at the crossover. Build its boundary from
@@ -101,14 +98,14 @@ impl Start {
                 center: in_center,
                 sweep: in_sweep - cross.in_angle,
             };
-            let boundary = std::iter::once(entry)
-                .chain(self.contour_points(ring))
-                .chain(to_cross.points(self.contour_end, ARC_TOLERANCE))
-                .chain(to_entry.points(cross.point, ARC_TOLERANCE))
-                .collect();
+            let mut boundary = vec![entry];
+            for segment in self.contour_segments(edges).chain([to_cross, to_entry]) {
+                boundary.extend(segment.points(*boundary.last().unwrap(), curves::TOLERANCE));
+            }
             Box::new(LoosePiece::new(
                 Polygon::new(LineString::new(boundary), vec![]),
                 clearance,
+                curves::TOLERANCE,
             ))
         }))
     }
@@ -123,6 +120,7 @@ struct Crossover {
 
 pub(super) fn contour_starts(
     ring: &LineString,
+    edges: &[CurveEdge],
     sheet: &Polygon,
     footprints: &[CutProfile],
     owner: usize,
@@ -135,30 +133,11 @@ pub(super) fn contour_starts(
         .map(|(_, ring)| ring)
         .filter(|candidate| !std::ptr::eq(*candidate, ring))
         .collect();
-    let edges: Vec<Line> = ring.lines().collect();
-    let lengths: Vec<_> = edges
-        .iter()
-        .map(|edge| distance(edge.start, edge.end))
-        .collect();
+    let lengths: Vec<_> = edges.iter().map(|edge| edge.length()).collect();
     let mut candidates: Vec<_> = (0..edges.len()).filter(|&i| lengths[i] > 1e-8).collect();
     candidates.sort_by(|&a, &b| lengths[b].total_cmp(&lengths[a]));
     let fixed = if let Some(point) = manual_entry {
-        let closest = candidates
-            .iter()
-            .map(|&index| {
-                let edge = edges[index];
-                let delta = edge.end - edge.start;
-                let from_start = point - edge.start;
-                let fraction = ((from_start.x * delta.x + from_start.y * delta.y)
-                    / lengths[index].powi(2))
-                .clamp(0.0, 1.0);
-                (
-                    index,
-                    fraction,
-                    distance(point, edge.start + delta * fraction),
-                )
-            })
-            .min_by(|a, b| a.2.total_cmp(&b.2));
+        let closest = curves::nearest(edges, point);
         let Some((index, fraction, _)) = closest.filter(|&(_, _, error)| error <= ARC_TOLERANCE)
         else {
             return Vec::new();
@@ -169,12 +148,33 @@ pub(super) fn contour_starts(
         None
     };
 
-    let clear = |lead: &Lead, tangent_edge| {
+    let sampled: Vec<_> = edges
+        .iter()
+        .map(|edge| {
+            LineString::new(
+                std::iter::once(edge.start)
+                    .chain(edge.movement.points(edge.start, curves::TOLERANCE))
+                    .collect(),
+            )
+        })
+        .collect();
+    let clear = |lead: &Lead, tangent_edge: usize| {
         // The lead touches its own edge tangentially. Every other edge must stay clear.
-        !edges
-            .iter()
-            .enumerate()
-            .any(|(i, edge)| i != tangent_edge && lead.path.intersects(edge))
+        let coincident = match (lead.movement, edges[tangent_edge].movement) {
+            (
+                Segment::Arc { center, .. },
+                Segment::Arc {
+                    center: edge_center,
+                    ..
+                },
+            ) => distance(center, edge_center) <= EPSILON,
+            _ => false,
+        };
+        !coincident
+            && !sampled
+                .iter()
+                .enumerate()
+                .any(|(i, edge)| i != tangent_edge && lead.path.intersects(edge))
             && !other_rings.iter().any(|ring| lead.path.intersects(*ring))
             && !footprints.iter().enumerate().any(|(i, other)| {
                 i != owner
@@ -202,8 +202,11 @@ pub(super) fn contour_starts(
     for index in candidates {
         let edge = edges[index];
         let length = lengths[index];
-        let tangent = (edge.end - edge.start) / length;
-        let intervals = ((length / 40.0).ceil() as usize).max(1) * 4;
+        let arc_intervals = match edge.movement {
+            Segment::Arc { sweep, .. } => (sweep.abs() / 60.0).ceil() as usize,
+            Segment::Line { .. } => 1,
+        };
+        let intervals = ((length / 40.0).ceil() as usize).max(arc_intervals) * 4;
         let automatic = [0.5, 0.25, 0.75].into_iter().chain(
             (1..intervals)
                 .filter(|i| i % (intervals / 4) != 0)
@@ -214,11 +217,11 @@ pub(super) fn contour_starts(
             .chain(automatic.filter(|_| fixed.is_none()))
         {
             let from_vertex = length * fraction;
-            let entry = edge.start + (edge.end - edge.start) * fraction;
+            let entry = edge.point(fraction);
             let mut pierce = entry;
             let mut lead_in = None;
             if settings.lead_in_enabled {
-                let center = entry + left_of(tangent) * settings.lead_in_radius;
+                let center = entry + left_of(edge.tangent(fraction)) * settings.lead_in_radius;
                 pierce = center + rotate(entry - center, -settings.lead_in_angle);
                 let lead = Lead::new(
                     pierce,
@@ -236,6 +239,7 @@ pub(super) fn contour_starts(
 
             let mut contour_vertices = edges.len();
             let mut contour_end = entry;
+            let mut end_fraction = fraction;
             let mut lead_out = None;
             let mut crossover = None;
             if settings.lead_out_enabled {
@@ -248,12 +252,13 @@ pub(super) fn contour_starts(
                     continue;
                 }
                 let edge = edges[end_edge];
-                let tangent = (edge.end - edge.start) / lengths[end_edge];
                 if early > 0.0 {
-                    contour_end = edge.end - tangent * from_end;
+                    end_fraction = 1.0 - from_end / lengths[end_edge];
+                    contour_end = edge.point(end_fraction);
                 }
                 contour_vertices = vertices;
-                let center = contour_end + left_of(tangent) * settings.lead_out_radius;
+                let center =
+                    contour_end + left_of(edge.tangent(end_fraction)) * settings.lead_out_radius;
                 let mut sweep = settings.lead_out_angle;
                 if early > 0.0 {
                     let Some(cross) = first_crossover(
@@ -286,10 +291,12 @@ pub(super) fn contour_starts(
 
             starts.push(Start {
                 edge: index,
+                entry_fraction: fraction,
                 pierce,
                 lead_in,
                 contour_vertices,
                 contour_end,
+                end_fraction,
                 lead_out,
                 crossover,
                 released_piece: OnceCell::new(),
@@ -314,10 +321,6 @@ fn finish_edge(lengths: &[f64], entry: usize, from_vertex: f64, early: f64) -> (
         remaining -= lengths[edge];
     }
     (entry, 0, remaining)
-}
-
-fn left_of(tangent: XY) -> XY {
-    xy(-tangent.y, tangent.x)
 }
 
 // Test the actual circular arcs. A tangent contact or a hit at either endpoint

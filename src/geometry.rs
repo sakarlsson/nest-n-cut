@@ -9,6 +9,9 @@ use geo::{
     coordinate_position::{CoordPos, coord_pos_relative_to_ring},
 };
 
+mod curves;
+pub use curves::{CurveEdge, Segment, cross, dot, left_of, norm};
+
 pub type XY = Coord<f64>;
 pub const ORIGIN: XY = XY { x: 0.0, y: 0.0 };
 pub const DEFAULT_NOZZLE_DIAMETER: f64 = 12.0;
@@ -92,6 +95,7 @@ pub struct Profile {
     pub outline: Arc<Outline>,
     pub position: XY,
     pub angle: f64,
+    curves: Arc<BTreeMap<ProfileContour, Vec<CurveEdge>>>,
     disabled_cuts: BTreeSet<ProfileContour>,
     entries: BTreeMap<ProfileContour, EntryPoint>,
 }
@@ -104,6 +108,7 @@ impl Profile {
             outline: Arc::new(Outline::new(shape.map_coords(|point| point - center))),
             position: center,
             angle: 0.0,
+            curves: Arc::default(),
             disabled_cuts: BTreeSet::new(),
             entries: BTreeMap::new(),
         }
@@ -111,6 +116,28 @@ impl Profile {
 
     pub fn transform(&self, point: XY) -> XY {
         rotate(point, self.angle) + self.position
+    }
+
+    pub fn with_curves(mut self, contours: BTreeMap<ProfileContour, Vec<CurveEdge>>) -> Self {
+        self.curves = Arc::new(
+            contours
+                .into_iter()
+                .map(|(key, edges)| {
+                    (
+                        key,
+                        edges
+                            .into_iter()
+                            .map(|edge| edge.map(|point| point - self.position))
+                            .collect(),
+                    )
+                })
+                .collect(),
+        );
+        self
+    }
+
+    pub fn curves(&self, contour: ProfileContour) -> Option<&[CurveEdge]> {
+        self.curves.get(&contour).map(Vec::as_slice)
     }
 
     pub fn local_point(&self, point: XY) -> XY {
