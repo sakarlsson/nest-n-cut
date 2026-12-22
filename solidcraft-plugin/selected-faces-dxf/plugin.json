@@ -1,12 +1,12 @@
 {
   "id": "selected-faces-dxf",
   "name": "Send Faces to Nest & Cut",
-  "version": "0.2.0",
-  "description": "Send selected planar faces to the active Nest & Cut study.",
+  "version": "0.3.2",
+  "description": "Send flat faces and exact cylindrical or conical unrolls to the active Nest & Cut study.",
   "capabilities": ["commands@0.2", "user-storage@0.1"],
   "runtime": {
     "module": "selected-faces-dxf.wasm",
-    "commands": ["selection.get", "plugin.preview", "sketch.create", "sketch.export_dxf", "sketch.cancel"],
+    "commands": ["selection.get", "plugin.preview", "inspect.face_kernel_info", "model.edges", "model.faces", "sketch.create", "sketch.export_dxf", "sketch.cancel"],
     "entries": [{
       "name": "export",
       "effect": "edit",
@@ -16,7 +16,7 @@
           "faces": {
             "type": "array",
             "title": "Faces",
-            "description": "Pick planar faces to add to the active Nest & Cut study.",
+            "description": "Pick flat faces, cylinders with circular ends (including cylindrical bore holes), or cones with circular ends and straight sides.",
             "minItems": 1,
             "maxItems": 64,
             "x-solidcraft-selection": {"version": 1, "accept": ["face"]}

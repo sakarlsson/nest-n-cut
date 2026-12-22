@@ -1,3 +1,5 @@
+mod unroll;
+
 wit_bindgen::generate!({ path: "wit", world: "command-plugin" });
 
 use craft::plugin::types::{FieldFailure, PluginError};
@@ -23,8 +25,8 @@ fn run(command: &str, params: Value) -> Result<Value, PluginError> {
 }
 
 fn project_face(face: &Value, number: usize) -> Result<Value, PluginError> {
-    if face["type"].as_str() != Some("face") || face["planar"].as_bool() == Some(false) {
-        return Err(invalid("faces", "select only planar faces"));
+    if face["type"].as_str() != Some("face") {
+        return Err(invalid("faces", "select model faces"));
     }
     let body = face["body"]
         .as_str()
@@ -32,6 +34,37 @@ fn project_face(face: &Value, number: usize) -> Result<Value, PluginError> {
     let index = face["index"]
         .as_u64()
         .ok_or_else(|| invalid("faces", "face has no index"))?;
+    if face["planar"].as_bool() != Some(true) {
+        let info = run(
+            "inspect.face_kernel_info",
+            json!({"body": body, "face": index}),
+        )?;
+        if info["cylinder"].is_object() || info["cone"].is_object() {
+            let edges = run("model.edges", json!({"body": body}))?;
+            let dxf = if info["cylinder"].is_object()
+                && ["loops", "seam_edges"]
+                    .into_iter()
+                    .any(|field| info[field].as_u64().is_some_and(|count| count > 1))
+            {
+                let faces = run("model.faces", json!({"body": body}))?;
+                unroll::perforated_profile(&info, &edges, &faces)
+            } else {
+                unroll::profile(&info, &edges)
+            }
+            .map_err(|reason| invalid("faces", format!("{body} face {index}: {reason}")))?;
+            return Ok(json!({"name": format!("{body} face {index} unrolled"), "dxf": dxf}));
+        }
+        let kind = info["kind"].as_str();
+        let possibly_flat = face["planar"].is_null() && matches!(kind, Some("spline" | "nurbs"));
+        if !matches!(kind, Some("plane" | "plane_through")) && !possibly_flat {
+            return Err(invalid(
+                "faces",
+                format!(
+                    "{body} face {index}: exact unroll supports planar, cylindrical and conical faces"
+                ),
+            ));
+        }
+    }
     let point = face["point"]
         .as_array()
         .filter(|point| point.len() == 3 && point.iter().all(Value::is_number))
@@ -95,7 +128,7 @@ impl Guest for Plugin {
         if !(1..=MAX_FACES).contains(&selection.len()) {
             return Err(invalid(
                 "faces",
-                format!("select between 1 and {MAX_FACES} planar faces"),
+                format!("select between 1 and {MAX_FACES} model faces"),
             ));
         }
         if run("plugin.preview", json!({}))?["preview"].as_bool() == Some(true) {

@@ -1,0 +1,11 @@
+{
+  "entry": "export",
+  "design": "seam-crossing.json",
+  "params": {
+    "faces": [{"type": "face", "body": "Body1", "index": 2, "point": [0, -18, 8], "planar": false}]
+  },
+  "expect": {
+    "reply": {"result": {"queued_faces": 1}},
+    "model": {"body_count": 1}
+  }
+}

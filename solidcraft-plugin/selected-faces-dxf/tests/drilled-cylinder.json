@@ -1,0 +1,67 @@
+{
+  "format": "solidcraft/95",
+  "name": "holes",
+  "units": "mm",
+  "params": [],
+  "features": [
+    {
+      "id": 1,
+      "name": "Cylinder1",
+      "suppressed": false,
+      "body_names": [
+        "Body1"
+      ],
+      "param_names": [
+        "d1",
+        "d2"
+      ],
+      "type": "cylinder",
+      "base": [0.0, 0.0, 0.0],
+      "axis": [0.0, 0.0, 1.0],
+      "radius": "20",
+      "height": "45",
+      "operation": "new_body"
+    },
+    {
+      "id": 2,
+      "name": "Cylinder2",
+      "suppressed": false,
+      "param_names": [
+        "d3",
+        "d4"
+      ],
+      "participants": [
+        "Body1"
+      ],
+      "type": "cylinder",
+      "base": [0.0, 0.0, 12.0],
+      "axis": [1.0, 0.0, 0.0],
+      "radius": "3",
+      "height": "30",
+      "operation": "cut"
+    },
+    {
+      "id": 3,
+      "name": "Cylinder3",
+      "suppressed": false,
+      "param_names": [
+        "d5",
+        "d6"
+      ],
+      "participants": [
+        "Body1"
+      ],
+      "type": "cylinder",
+      "base": [0.0, 0.0, 30.0],
+      "axis": [0.0, 1.0, 0.0],
+      "radius": "4",
+      "height": "30",
+      "operation": "cut"
+    }
+  ],
+  "next_id": 4,
+  "reserved_body_names": [
+    "Body1"
+  ],
+  "next_component_color_index": 0
+}

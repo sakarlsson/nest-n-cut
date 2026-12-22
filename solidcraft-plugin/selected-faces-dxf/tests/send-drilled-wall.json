@@ -1,0 +1,11 @@
+{
+  "entry": "export",
+  "design": "drilled-cylinder.json",
+  "params": {
+    "faces": [{"type": "face", "body": "Body1", "index": 0, "point": [0, -20, 10], "planar": false}]
+  },
+  "expect": {
+    "reply": {"result": {"queued_faces": 1}},
+    "model": {"body_count": 1}
+  }
+}
