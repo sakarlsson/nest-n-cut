@@ -1,64 +1,92 @@
 # Nest & Cut
 
-Warning: This is early stuff - use it as inspiration only.
+Warning: This is early stuff.
 
-Nest & Cut is a Rust and egui desktop app for arranging DXF profiles
+Nest & Cut is desktop app for arranging DXF profiles
 on plasma cutting stock.
 
 ![Nest & Cut showing four nested profiles, their cut order, and the Toolpath Planner](assets/nest-n-cut-screenshot.png)
 
-It itegrates with Solidcraft using a plugin so that you easily can
+It integrates with Solidcraft using a plugin so that you easily can
 send profiles to nest-n-cut.  Just select faces and invoke the plugin,
 and the faces show up in the current study.
 
 This application is just roughed out at the moment.  I have not even
 tested the generated g-code much at all.
 
-## Mach 3 g-code
+## Build
 
-It does generate g-code for mach3, which is the plasma controller I
-have (I don't like it, but it's what I got).
+You have to build it from source yourself - no binaries or releases
+yet.  But just use an AI agent - it should be easy.
 
 ## Comparison to fusion360 
 
-I think I found a much better workflow than in fusion - at least for
-the stuff I do. In fusion I first have to arrange all profiles I want to cut
-on a plane - which is silly.
+I have used Fusion360 and its CAM with a Mach3 plasma I built
+myself. But as I try to move to Solidcraft I had to fix the CAM 
+part. 
 
-With nest-n-cut I can freely model my project in 3D, in solidcraft,
-and just select the faces in the model, run the plugin, and they all show
-up flat on the cut plane in nest-n-cut directly.
+Now with Solidcraft + Nest-N-Cut I think I have found a much better
+workflow than in Fusion - at least for the stuff I do. For example, in
+Fusion I first have to arrange all profiles I want to cut on a plane -
+which is very tedious.
+
+With Nest-N-Cut I can freely model my project, in 3D, in Solidcraft,
+and just select the faces in the model, run the plugin, and they all
+show up flat (!) on the cut plane in nest-n-cut directly - so much
+faster.
+
+## Mach 3 g-code
+
+It does generate g-code for Mach3, which is the plasma controller I
+have (will switch to LinuxCNC at some point, but it's what I got now).
+
+When you generate G-code, you can step through it in the ui 
+and the steps will light up in the canvas.  Check with your
+plasma system if the G-code makes sense. 
 
 ## Nesting
 
 It has a simple nesting algorithm, but I think it will often do the
-job for the typical hobby project, where I have just handful profiles
-to cut at a tie. 
+job for the typical hobby project, where you have just handful of
+profiles to cut at a time.
+
+You can nest manually as well - (which is way easier than in Fusion)
 
 ## Tool paths
 
-I think fusion often makes a bad job creating tool paths.
+I think fusion often makes a bad job creating tool paths - 
+Nest-N-Cut is already superior. 
 
-nest-n-cut will try to cut parts and holes in an order that avoids
-travel over loose parts, as they can flip and cause collisions.
+* Nest-N-Cut will try to cut parts and holes in an order that avoids
+  travel over loose parts (as they can flip and cause collisions).
+
+* If order is not enough, it will travel around parts.
+
+* If that is not enough it will go to a high retract - as a last resort. 
 
 You can manually set entry points if you wish. 
 
-I have added an "early lead out" feature. So the end of a cut will
-lead out early, and the kerf cross happen away from the profile. I
-hope this can help mitigate the start/stop notch - remains to evaluate
-this.
+You can disable (Toggle cuts) any contour you don't want to 
+cut. 
 
+I have added an "early lead out" feature, so the end of a cut will
+lead out early, and the kerf cross will happen a bit away from the
+contour. I hope this can help mitigate the start/stop notch - remains
+to evaluate this.
 
 
 ## What is not done.
 
-* More g-code generators
-* Real life testing
-* More advanced nesting
+* More g-code generators - PRs are welcome if you want to extend it. 
+* More real life testing.
+* More advanced nesting.
+* Better manual nesting - where you can rotate parts in not just 90 deg. 
 * and a lots more...
 
-## Run on Fedora
+
+# Here follows the AI generated part of the README:
+
+## Runs on Fedora
 
 With Rust and Cargo available on your PATH, run the app from a graphical session.
 
@@ -74,7 +102,8 @@ cargo run --locked -- example-dxf/example-1-01-Body1-f4.dxf
 
 ### Install for your account
 
-From the repository root, build the release version and refresh the installed app, launcher, and icon for your account.
+From the repository root, build the release version and refresh the
+installed app, launcher, and icon for your account.
 
 ```sh
 make build
@@ -82,11 +111,15 @@ make build
 
 Open **Nest & Cut** from GNOME Activities. The executable installs to `~/.local/bin`. The launcher and icon install under `$XDG_DATA_HOME` or `~/.local/share`. Each `make build` refreshes the installed copy. Plain `make` and `make install` do the same. To compile without installing, run `cargo build --locked --release`.
 
-### SpaceMouse Compact on Linux
+### SpaceMouse 
 
-With Nest & Cut focused, slide the cap left, right, forward, or back to pan the view. Lift it to zoom in and press it down to zoom out. Twist the cap to turn the sheet and tilt it forward, back, or sideways to change the viewing angle. **Top** restores the plan view.
+With Nest & Cut focused, slide the cap left, right, forward, or back
+to pan the view. Lift it to zoom in and press it down to zoom
+out. Twist the cap to turn the sheet and tilt it forward, back, or
+sideways to change the viewing angle. **Top** restores the plan view.
 
-If the desktop account cannot open the controller, install the device-specific udev rule from the repository root:
+If the desktop account cannot open the controller, install the
+device-specific udev rule from the repository root:
 
 ```sh
 sudo install -m 0644 assets/60-nest-n-cut-spacemouse.rules /etc/udev/rules.d/
