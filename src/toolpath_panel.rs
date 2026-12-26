@@ -9,7 +9,7 @@ use crate::{
     study::{PlasmaPreset, Study},
     task_panel::{self, TaskAction, task_field, task_inputs, task_study_name},
     toolpath::{ContourKind, PlasmaSettings, Preset},
-    viewport::{CUT, HIGH_RETRACT, LEAD_IN, LEAD_OUT, MUTED, SPACING_WARNING, TRAVEL, Tool},
+    viewport::{CUT, HIGH_RETRACT, LEAD_IN, LEAD_OUT, MUTED, SPACING_WARNING, TRAVEL},
 };
 
 mod help;
@@ -92,9 +92,6 @@ impl ToolpathPanel {
             },
         );
         self.open &= !action.closed;
-        if !self.open && study.view.tool == Tool::CutContours {
-            study.view.set_tool(Tool::Select);
-        }
         if action.submitted {
             study.start_toolpath(ctx);
         }
@@ -102,26 +99,7 @@ impl ToolpathPanel {
 
     fn contents(&mut self, ui: &mut Ui, study: &mut Study) {
         let original = study.plasma;
-        ui.horizontal(|ui| {
-            let selecting = study.view.tool == Tool::CutContours;
-            if ui
-                .add_enabled(
-                    !study.parts.is_empty() && study.nesting.is_none(),
-                    egui::Button::selectable(selecting, "Toggle cuts"),
-                )
-                .on_hover_text("Click a hole or an outside edge to toggle its cut. Disabled contours are red. Press Esc to return to Select.")
-                .clicked()
-            {
-                if selecting {
-                    study.view.set_tool(Tool::Select);
-                    study.status = "Select profiles".into();
-                } else {
-                    study.view.set_tool(Tool::CutContours);
-                    study.status = "Click a hole or outside edge to toggle its cut".into();
-                }
-            }
-            task_study_name(ui, &study.name);
-        });
+        task_study_name(ui, &study.name);
         task_inputs(ui, |ui| {
             self.chart_controls(ui, study);
             self.preset_controls(ui, study);

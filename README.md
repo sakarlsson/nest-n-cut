@@ -98,7 +98,7 @@ Reconnect the controller to apply the rule.
 ## Arrange profiles
 
 - Use **Import DXF** or drop files into the app. New studies are named `study-a`, `study-b`, and so on. They start with the last edited sheet and its origin. The initial sheet is 300 × 200 mm.
-- Use **Rectangle** and drag to draw a new boundary. For irregular stock, choose **Polygon**, click each vertex, then press Enter or click the first vertex. Backspace removes the last vertex and Esc cancels drawing. Sheet vertices snap to whole millimetres.
+- Use **Rectangle** and drag to draw a sheet, or click the first corner and move the pointer. Type an exact width or height in millimetres and press Tab to switch fields. Each entered dimension stays fixed while a blank field follows the pointer. Click to finish. For irregular stock, choose **Polygon**, click each vertex, then press Enter or click the first vertex. Backspace removes the last polygon vertex and Esc cancels drawing. Corners placed with the pointer snap to whole millimetres.
 - Click **Auto nest** to open the task panel. It starts on the right of the canvas. Drag its title bar to move it. Choose an algorithm, set **Part gap** and **Edge margin**, then click **Run nesting** to arrange the active study.
 - **Bottom-left grid** uses the former Python app's quarter-turn search. It tries a millimetre grid and the edges of placed profiles, and keeps cutouts clear. **Edge-guided** also tries 45° angles and profiles can fit in cutouts. Both place larger profiles first and park unfitted profiles to the right of the sheet.
 - Nesting settings are shared across studies and saved to `$XDG_CONFIG_HOME/nest-n-cut/nesting.json` or `~/.config/nest-n-cut/nesting.json`.
@@ -116,7 +116,7 @@ Enable **Lead-in** and **Lead-out** independently on the **Leads** tab. Both arc
 
 On the **Travel** tab, **Ignore hole slug clearance during cuts** removes the clearance margin around released slugs for contour cuts and their leads. The planner still checks for contact with the slug, uses full XY clearance for travel, and applies the configured clearance to released parts. This option starts checked.
 
-In the Toolpath Planner, choose **Toggle cuts** and click a hole or an outside edge to include or exclude the whole contour. Excluded contours are red. Press **Esc** to return to profile selection.
+Choose **Toggle cuts** in the **Cutting** toolbar and click a hole or an outside edge to include or exclude the whole contour. Excluded contours are red. Press **Esc** to return to profile selection.
 
 Open **Entry points** in the ribbon and click an outside edge, hole, or slot to set where the torch joins that contour. A second click on the same contour moves its point. Use **Remove point** and click an edge to clear just that contour, or **Clear selected** to clear all points on the selected profiles. Points stay visible and follow profiles when moved, rotated, nested, or copied. The Toolpath Planner applies kerf compensation to these points and chooses its own entries for the other contours. If the selected point leaves too little room for the leads, move or remove it and recalculate.
 
@@ -130,7 +130,7 @@ The program keeps the planned cut order, leads, travel waypoints, and high retra
 
 Every Mach3 export starts in constant velocity mode with `G64`. The setup commands have inline comments. Enable **Exact stop at sharp corners** to use `G61` on straight contour moves ending at a turn of at least **Min. turn angle**, then return to `G64`. The angle defaults to 89°. A lower value includes shallower turns.
 
-Click **Save .tap** to open the in-app folder picker. Choose a folder and save the previewed program as `study-a-1.tap`, `study-a-2.tap`, and so on. The next version is one higher than the highest already in that folder for the study. Nest & Cut remembers the last export folder. Recalculate after changing the study or toolpath settings. Check the program in the controller simulator before cutting. [Mach3 programming reference](https://www.machsupport.com/ftp/Docs/Mach3Mill_1.84.pdf)
+Click **Save .tap** to open the system Save dialog. Nest & Cut remembers the last export folder and suggests the next version there, such as `study-a-2.tap`. You can edit the filename and choose a different folder. Recalculate after changing the study or toolpath settings. Check the program in the controller simulator before cutting. [Mach3 programming reference](https://www.machsupport.com/ftp/Docs/Mach3Mill_1.84.pdf)
 
 ## Send faces from SolidCraft
 

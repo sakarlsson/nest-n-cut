@@ -263,12 +263,12 @@ impl App {
                     ui,
                     Icon::Rectangle,
                     "Rectangle",
-                    "Drag a rectangular stock boundary",
+                    "Drag or click to draw a sheet. Type dimensions in mm and switch with Tab.",
                     editable,
                     study.view.tool == Tool::Rectangle,
                 ) {
                     study.view.set_tool(Tool::Rectangle);
-                    study.status = "Drag across the canvas to draw the sheet".into();
+                    study.status = "Drag or click the first corner to draw a sheet".into();
                 }
                 if command(
                     ui,
@@ -298,21 +298,6 @@ impl App {
             });
             ribbon_separator(ui);
             ribbon_group(ui, "Arrange", 309.0, |ui| {
-                if command(
-                    ui,
-                    Icon::Nest,
-                    "Auto nest",
-                    "Open nesting settings and run automatic placement",
-                    true,
-                    self.nest_panel_open,
-                ) {
-                    self.nest_panel_open = !self.nest_panel_open;
-                    if self.nest_panel_open {
-                        self.toolpath_panel.open = false;
-                        self.entry_panel_open = false;
-                        self.gcode_panel.open = false;
-                    }
-                }
                 if command(
                     ui,
                     Icon::Rotate,
@@ -353,9 +338,24 @@ impl App {
                 ) {
                     edit = Some(Edit::Paste);
                 }
+                if command(
+                    ui,
+                    Icon::Nest,
+                    "Auto nest",
+                    "Open nesting settings and run automatic placement",
+                    true,
+                    self.nest_panel_open,
+                ) {
+                    self.nest_panel_open = !self.nest_panel_open;
+                    if self.nest_panel_open {
+                        self.toolpath_panel.open = false;
+                        self.entry_panel_open = false;
+                        self.gcode_panel.open = false;
+                    }
+                }
             });
             ribbon_separator(ui);
-            ribbon_group(ui, "Cutting", 205.0, |ui| {
+            ribbon_group(ui, "Cutting", 281.0, |ui| {
                 if command(
                     ui,
                     Icon::EntryPoint,
@@ -370,6 +370,24 @@ impl App {
                         self.toolpath_panel.open = false;
                         self.gcode_panel.open = false;
                         study.view.set_tool(Tool::EntryPoints { remove: false });
+                    }
+                }
+                let toggling_cuts = study.view.tool == Tool::CutContours;
+                if command(
+                    ui,
+                    Icon::ToggleCuts,
+                    "Toggle cuts",
+                    "Click a hole or outside edge to toggle its cut. Excluded contours are red. Esc returns to Select.",
+                    editable && !study.parts.is_empty(),
+                    toggling_cuts,
+                ) {
+                    if toggling_cuts {
+                        study.view.set_tool(Tool::Select);
+                        study.status = "Select profiles".into();
+                    } else {
+                        self.entry_panel_open = false;
+                        study.view.set_tool(Tool::CutContours);
+                        study.status = "Click a hole or outside edge to toggle its cut".into();
                     }
                 }
                 if command(
@@ -437,9 +455,7 @@ impl App {
                 }
             });
         });
-        if (!self.toolpath_panel.open && study.view.tool == Tool::CutContours)
-            || (!self.entry_panel_open && study.view.tool.is_entry_points())
-        {
+        if !self.entry_panel_open && study.view.tool.is_entry_points() {
             study.view.set_tool(Tool::Select);
         }
         if import {
@@ -819,15 +835,7 @@ impl App {
                 ctx.request_repaint();
             }
         }
-        let saving = self.gcode_panel.saving();
-        if let Some((id, message)) = self.gcode_panel.show_save_dialog(ctx)
-            && let Some(study) = self.studies.iter_mut().find(|study| study.id == id)
-        {
-            study.status = message;
-        }
-        if !saving {
-            self.shortcuts(ctx, pointer);
-        }
+        self.shortcuts(ctx, pointer);
     }
 }
 
@@ -1135,6 +1143,7 @@ pub(crate) enum Icon {
     Origin,
     Nest,
     EntryPoint,
+    ToggleCuts,
     Toolpath,
     Gcode,
     Rotate,
@@ -1205,6 +1214,11 @@ impl Icon {
                 line(&[(-8.0, 6.0), (0.0, 6.0), (7.0, -1.0), (7.0, -7.0)]);
                 circle(0.0, 6.0, 3.0);
                 line(&[(-5.0, -5.0), (-1.0, 2.0)]);
+            }
+            Self::ToggleCuts => {
+                box_at(-8.0, -6.0, 16.0, 12.0);
+                circle(0.0, 0.0, 3.0);
+                line(&[(-5.0, 5.0), (5.0, -5.0)]);
             }
             Self::Toolpath => {
                 circle(-6.0, 5.0, 1.5);
@@ -1758,7 +1772,7 @@ mod tests {
         let frame = |app: &mut App, events| {
             ctx.run(
                 egui::RawInput {
-                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(880.0, 560.0))),
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(960.0, 560.0))),
                     events,
                     ..Default::default()
                 },
@@ -1794,6 +1808,12 @@ mod tests {
         };
 
         frame(&mut app, vec![]);
+        click_label(&mut app, "Toggle cuts");
+        assert!(!app.toolpath_panel.open);
+        assert!(app.studies[0].view.tool == Tool::CutContours);
+        click_label(&mut app, "Toggle cuts");
+        assert!(app.studies[0].view.tool == Tool::Select);
+
         click_label(&mut app, "Toolpath");
         assert!(app.toolpath_panel.open);
         let opened = frame(&mut app, vec![]);
@@ -1910,6 +1930,17 @@ mod tests {
         assert!(app.studies[0].view.tool == Tool::CutContours);
         click_label(&mut app, "Close");
         assert!(!app.toolpath_panel.open);
+        assert!(app.studies[0].view.tool == Tool::CutContours);
+        frame(
+            &mut app,
+            vec![egui::Event::Key {
+                key: Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
         assert!(app.studies[0].view.tool == Tool::Select);
         click_label(&mut app, "Toolpath");
         click_label(&mut app, "×");

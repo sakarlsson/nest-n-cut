@@ -15,6 +15,8 @@ use crate::{
     toolpath::{ARC_TOLERANCE, Toolpath, TravelMode},
 };
 
+mod rectangle_tool;
+
 pub const ACCENT: Color32 = Color32::from_rgb(89, 187, 241);
 const PROGRAM_HIGHLIGHT: Color32 = Color32::from_rgb(255, 242, 120);
 pub const MUTED: Color32 = Color32::from_rgb(153, 170, 190);
@@ -77,10 +79,6 @@ enum Gesture {
         start: XY,
         last: XY,
     },
-    SheetRect {
-        start: XY,
-        end: XY,
-    },
 }
 
 pub struct View {
@@ -88,6 +86,7 @@ pub struct View {
     pub target: XY,
     pub orbit: bool,
     polygon: Vec<XY>,
+    rectangle: Option<rectangle_tool::Draft>,
     gesture: Gesture,
     primary_orbit: bool,
     fit: bool,
@@ -104,6 +103,7 @@ impl Default for View {
             target: ORIGIN,
             orbit: false,
             polygon: Vec::new(),
+            rectangle: None,
             gesture: Gesture::None,
             primary_orbit: false,
             fit: true,
@@ -127,6 +127,7 @@ impl View {
     pub fn set_tool(&mut self, tool: Tool) {
         self.tool = tool;
         self.polygon.clear();
+        self.rectangle = None;
         self.gesture = Gesture::None;
         if !tool.can_orbit() {
             self.set_orbit(false);
@@ -496,6 +497,9 @@ pub(crate) fn show(ui: &mut Ui, study: &mut Study, motion: ViewMotion) -> Option
         painter.circle_stroke(point, 8.0, Stroke::new(1.0_f32, ACCENT));
     }
     paint_axes(&painter, &study.view, rect);
+    if let Some(draft) = &mut study.view.rectangle {
+        rectangle_tool::dimensions(ui, &response, draft);
+    }
     world
 }
 
@@ -692,7 +696,7 @@ fn edit(
                 study.status = "Sheet drawing cancelled".into();
             } else if tool == Tool::Origin {
                 study.status = "Origin placement cancelled".into();
-            } else if tool.is_entry_points() {
+            } else if tool == Tool::CutContours || tool.is_entry_points() {
                 study.status = "Select profiles".into();
             }
             return;
@@ -798,31 +802,7 @@ fn edit(
                 }
             }
         }
-        Tool::Rectangle => {
-            if response.drag_started_by(PointerButton::Primary)
-                && let Some(start) = press.and_then(|point| camera.world(point))
-            {
-                let start = snapped(start);
-                study.view.gesture = Gesture::SheetRect { start, end: start };
-            }
-            if let (Gesture::SheetRect { start, end }, Some(point)) =
-                (&mut study.view.gesture, world)
-            {
-                *end = snapped(point);
-                if stopped {
-                    if (start.x - end.x).abs() >= 1.0 && (start.y - end.y).abs() >= 1.0 {
-                        let sheet = rectangle(*start, *end);
-                        apply_sheet(study, sheet);
-                    } else {
-                        study.view.gesture = Gesture::None;
-                        study.status = "Draw a rectangle at least 1 mm on each side".into();
-                    }
-                }
-            }
-            if !ui.input(|input| input.pointer.primary_down()) {
-                study.view.gesture = Gesture::None;
-            }
-        }
+        Tool::Rectangle => rectangle_tool::edit(response, study, camera, press, world),
         Tool::Polygon => {
             let points = &study.view.polygon;
             let enter =
@@ -992,7 +972,7 @@ fn paint_sheet_origin(painter: &Painter, camera: &Camera, origin: XY) {
 
 fn paint_draft(painter: &Painter, view: &View, camera: &Camera, pointer: Option<XY>) {
     let stroke = Stroke::new(1.7_f32, ACCENT);
-    if let Gesture::SheetRect { start, end } = view.gesture
+    if let Some((start, end)) = view.rectangle.as_ref().map(rectangle_tool::Draft::corners)
         && let Some((a, b)) = camera.screen(start).zip(camera.screen(end))
     {
         let draft = Rect::from_two_pos(a, b);
@@ -1002,17 +982,6 @@ fn paint_draft(painter: &Painter, view: &View, camera: &Camera, pointer: Option<
             Color32::from_rgba_unmultiplied(89, 187, 241, 26),
         );
         painter.rect_stroke(draft, 0.0, stroke, egui::StrokeKind::Inside);
-        painter.text(
-            draft.right_top() + vec2(8.0, -6.0),
-            Align2::LEFT_BOTTOM,
-            format!(
-                "{:.0} × {:.0} mm",
-                (end.x - start.x).abs(),
-                (end.y - start.y).abs()
-            ),
-            FontId::monospace(12.0),
-            ACCENT,
-        );
     }
     if !view.polygon.is_empty() {
         let mut points: Vec<_> = view
@@ -1489,6 +1458,107 @@ mod tests {
         assert_eq!(study.sheet.bounds.min(), xy(20.0, 20.0));
         assert_eq!(study.sheet.bounds.max(), xy(260.0, 140.0));
         assert_eq!(study.sheet_origin(), xy(20.0, 20.0));
+    }
+
+    #[test]
+    fn rectangle_dimensions_lock_independently_and_click_finishes() {
+        let ctx = egui::Context::default();
+        let mut study = Study::new(1, "Study".into());
+        study.view.set_tool(Tool::Rectangle);
+        let canvas = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+        let frame = |study: &mut Study, events| viewport_frame(&ctx, study, canvas, events);
+        let press = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let key = |key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let click = |study: &mut Study, pos| {
+            frame(
+                study,
+                vec![egui::Event::PointerMoved(pos), press(pos, true)],
+            );
+            frame(study, vec![press(pos, false)]);
+        };
+
+        frame(&mut study, vec![]);
+        let camera = study.view.camera(canvas);
+        let start = xy(100.0, 100.0);
+        let initial_end = camera.screen(xy(50.0, 120.0)).unwrap();
+        let final_pointer = camera.screen(xy(35.0, 140.0)).unwrap();
+        click(&mut study, camera.screen(start).unwrap());
+        frame(&mut study, vec![egui::Event::PointerMoved(initial_end)]);
+        let width_field = ctx.memory(|memory| memory.focused()).unwrap();
+        frame(&mut study, vec![egui::Event::Text("30.5".into())]);
+        assert_eq!(
+            study.view.rectangle.as_ref().unwrap().corners(),
+            (start, xy(69.5, 120.0))
+        );
+
+        frame(&mut study, vec![egui::Event::PointerMoved(final_pointer)]);
+        assert_eq!(
+            study.view.rectangle.as_ref().unwrap().corners(),
+            (start, xy(69.5, 140.0))
+        );
+        frame(&mut study, vec![key(Key::Tab)]);
+        frame(&mut study, vec![egui::Event::Text("0".into())]);
+        click(&mut study, final_pointer);
+        assert!(study.view.tool == Tool::Rectangle);
+        frame(&mut study, vec![key(Key::Backspace)]);
+        frame(&mut study, vec![egui::Event::Text("12,25".into())]);
+
+        frame(&mut study, vec![key(Key::Tab)]);
+        assert!(ctx.memory(|memory| memory.has_focus(width_field)));
+        assert_eq!(
+            study.view.rectangle.as_ref().unwrap().corners(),
+            (start, xy(69.5, 112.25))
+        );
+        click(&mut study, final_pointer);
+        assert_eq!(study.sheet.bounds.min(), xy(69.5, 100.0));
+        assert_eq!(study.sheet.bounds.max(), xy(100.0, 112.25));
+        assert!(study.view.tool == Tool::Select);
+    }
+
+    #[test]
+    fn typing_during_rectangle_drag_waits_for_a_final_click() {
+        let ctx = egui::Context::default();
+        let mut study = Study::new(1, "Study".into());
+        study.view.set_tool(Tool::Rectangle);
+        let canvas = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+        let frame = |study: &mut Study, events| viewport_frame(&ctx, study, canvas, events);
+        let press = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+
+        frame(&mut study, vec![]);
+        let camera = study.view.camera(canvas);
+        let start = camera.screen(xy(30.0, 40.0)).unwrap();
+        let end = camera.screen(xy(80.0, 70.0)).unwrap();
+        frame(
+            &mut study,
+            vec![egui::Event::PointerMoved(start), press(start, true)],
+        );
+        frame(&mut study, vec![egui::Event::PointerMoved(end)]);
+        frame(&mut study, vec![egui::Event::Text("25".into())]);
+        frame(&mut study, vec![press(end, false)]);
+        assert!(study.view.tool == Tool::Rectangle);
+        assert!(study.view.rectangle.is_some());
+
+        frame(&mut study, vec![press(end, true)]);
+        frame(&mut study, vec![press(end, false)]);
+        assert_eq!(study.sheet.bounds.min(), xy(30.0, 40.0));
+        assert_eq!(study.sheet.bounds.max(), xy(55.0, 70.0));
+        assert!(study.view.tool == Tool::Select);
     }
 
     #[test]

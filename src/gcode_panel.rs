@@ -1,4 +1,7 @@
-use std::path::PathBuf;
+use std::{
+    env,
+    path::{Path, PathBuf},
+};
 
 use eframe::egui::{self, ComboBox, DragValue, Rect, RichText, ScrollArea, TextEdit, Ui};
 
@@ -12,9 +15,7 @@ use crate::{
     viewport::{ACCENT, CUT, MUTED},
 };
 
-mod save_dialog;
-
-use save_dialog::{Outcome, SaveDialog};
+mod export;
 
 #[derive(Default)]
 pub struct GcodePanel {
@@ -23,7 +24,6 @@ pub struct GcodePanel {
     settings_path: Option<PathBuf>,
     settings_error: Option<String>,
     preview: Option<Preview>,
-    save_dialog: Option<SaveDialog>,
     export_folder_path: Option<PathBuf>,
     last_export_folder: Option<PathBuf>,
 }
@@ -82,24 +82,25 @@ impl GcodePanel {
             |ui| self.contents(ui, study),
         );
         self.open &= !action.closed;
-        if action.submitted && !self.saving() {
+        if action.submitted {
             match self.preview.as_ref().map(|preview| &preview.program) {
-                Some(Ok(program)) => {
-                    self.save_dialog = Some(SaveDialog::new(
-                        study.id,
-                        &study.name,
-                        program.code.clone(),
-                        self.last_export_folder.as_deref(),
-                    ));
+                Some(Ok(_)) => {
+                    let folder = self.initial_export_folder();
+                    let mut dialog = rfd::FileDialog::new()
+                        .set_title("Save G-code")
+                        .add_filter("Mach3 G-code", &["tap"])
+                        .set_file_name(export::suggested_filename(folder.as_deref(), &study.name));
+                    if let Some(folder) = folder {
+                        dialog = dialog.set_directory(folder);
+                    }
+                    if let Some(path) = dialog.save_file() {
+                        self.save_program(study, &path);
+                    }
                 }
                 None => study.start_toolpath(ctx),
                 Some(Err(_)) => {}
             }
         }
-    }
-
-    pub fn saving(&self) -> bool {
-        self.save_dialog.is_some()
     }
 
     pub fn highlighted_motion(&self, study: u64) -> Option<Motion> {
@@ -110,28 +111,35 @@ impl GcodePanel {
         preview.program.as_ref().ok()?.motion_at(preview.cursor?)
     }
 
-    pub fn show_save_dialog(&mut self, ctx: &egui::Context) -> Option<(u64, String)> {
-        let dialog = self.save_dialog.as_mut()?;
-        let study = dialog.study;
-        match dialog.show(ctx) {
-            Outcome::Open => None,
-            Outcome::Cancelled => {
-                self.save_dialog = None;
-                None
+    fn initial_export_folder(&self) -> Option<PathBuf> {
+        self.last_export_folder
+            .as_ref()
+            .filter(|folder| folder.is_absolute() && folder.is_dir())
+            .cloned()
+            .or_else(|| env::home_dir().filter(|folder| folder.is_dir()))
+            .or_else(|| env::current_dir().ok())
+    }
+
+    fn save_program(&mut self, study: &mut Study, selected_path: &Path) {
+        let Some(Ok(program)) = self.preview.as_ref().map(|preview| &preview.program) else {
+            return;
+        };
+        let path = match export::save_file(selected_path, &program.code) {
+            Ok(path) => path,
+            Err(error) => {
+                study.status = format!("Could not save G-code · {error}");
+                return;
             }
-            Outcome::Saved(path) => {
-                self.save_dialog = None;
-                let mut status = format!("Saved G-code · {}", path.display());
-                if let Some(folder) = path.parent() {
-                    self.last_export_folder = Some(folder.to_path_buf());
-                    if let Some(preference) = &self.export_folder_path
-                        && let Err(error) = settings::save_folder(preference, folder)
-                    {
-                        status.push_str(&format!(" · Could not remember folder · {error}"));
-                    }
-                }
-                Some((study, status))
-            }
+        };
+        study.status = format!("Saved G-code · {}", path.display());
+        let folder = path.parent().expect("saved export has a parent folder");
+        self.last_export_folder = Some(folder.to_path_buf());
+        if let Some(preference) = &self.export_folder_path
+            && let Err(error) = settings::save_folder(preference, folder)
+        {
+            study
+                .status
+                .push_str(&format!(" · Could not remember folder · {error}"));
         }
     }
 
@@ -529,7 +537,7 @@ mod tests {
     }
 
     #[test]
-    fn save_modal_selects_a_folder_and_uses_the_highest_existing_version() {
+    fn export_suggests_the_next_version_and_saves_the_entered_filename() {
         let ctx = egui::Context::default();
         let directory = tempfile::tempdir().unwrap();
         let folder = directory.path().join("Programs");
@@ -542,90 +550,53 @@ mod tests {
         )]);
         study.toolpath = Some(toolpath::plan(&study.sheet, &study.parts, study.plasma).unwrap());
         let mut panel = GcodePanel {
-            open: true,
             machine: Mach3Settings {
                 dwell_unit: Some(DwellUnit::Seconds),
                 ..Mach3Settings::default()
             },
             export_folder_path: Some(preference.clone()),
-            last_export_folder: Some(directory.path().to_path_buf()),
             ..GcodePanel::default()
         };
-        let canvas = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1250.0, 820.0));
-        let frame = |panel: &mut GcodePanel, study: &mut Study, events| {
-            ctx.run(
-                egui::RawInput {
-                    screen_rect: Some(canvas),
-                    events,
-                    ..Default::default()
-                },
-                |ctx| {
-                    panel.show(ctx, canvas, study);
-                    if let Some((id, status)) = panel.show_save_dialog(ctx) {
-                        assert_eq!(id, study.id);
-                        study.status = status;
-                    }
-                },
-            )
-        };
-        let click_label = |panel: &mut GcodePanel, study: &mut Study, label| {
-            let pos = frame(panel, study, vec![])
-                .shapes
-                .iter()
-                .rev()
-                .find_map(|clipped| match &clipped.shape {
-                    egui::Shape::Text(text) if text.galley.text() == label => {
-                        let pos = text.pos + text.galley.size() / 2.0;
-                        clipped.clip_rect.contains(pos).then_some(pos)
-                    }
-                    _ => None,
-                })
-                .unwrap_or_else(|| panic!("Missing UI label {label:?}"));
-            frame(panel, study, vec![egui::Event::PointerMoved(pos)]);
-            for pressed in [true, false] {
-                frame(
-                    panel,
-                    study,
-                    vec![egui::Event::PointerButton {
-                        pos,
-                        button: egui::PointerButton::Primary,
-                        pressed,
-                        modifiers: egui::Modifiers::NONE,
-                    }],
-                );
-            }
-        };
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                assert!(panel.contents(ui, &mut study).enabled);
+            });
+        });
 
-        frame(&mut panel, &mut study, vec![]);
-        click_label(&mut panel, &mut study, "Save .tap");
-        assert!(panel.saving());
-        click_label(&mut panel, &mut study, "Programs/");
-        click_label(&mut panel, &mut study, "Save .tap");
-        assert!(!panel.saving());
-        let first = folder.join("study-a-1.tap");
+        let suggested = export::suggested_filename(Some(&folder), &study.name);
+        assert_eq!(suggested, "study-a-1.tap");
+        let first = folder.join(suggested);
+        panel.save_program(&mut study, &first);
         let code = fs::read_to_string(&first).unwrap();
         assert!(code.starts_with("(Nest and Cut - Study A)\n"));
+        assert_eq!(panel.last_export_folder.as_deref(), Some(folder.as_path()));
         assert_eq!(
             settings::load_folder(&preference).unwrap(),
             Some(folder.clone())
         );
 
-        fs::write(folder.join("study-a-7.tap"), "Existing program").unwrap();
+        fs::write(folder.join("study-a-9.tap"), "Existing program").unwrap();
         fs::write(folder.join("study-ab-99.tap"), "Other study").unwrap();
-        click_label(&mut panel, &mut study, "Save .tap");
-        assert!(panel.saving());
-        // A program saved after the modal opened must also count toward the next version.
-        fs::write(folder.join("study-a-9.tap"), "Concurrent program").unwrap();
-        click_label(&mut panel, &mut study, "Save .tap");
-        assert!(!panel.saving());
+        let suggested =
+            export::suggested_filename(panel.initial_export_folder().as_deref(), &study.name);
+        assert_eq!(suggested, "study-a-10.tap");
+        panel.save_program(&mut study, &folder.join("Custom Program"));
         assert_eq!(
-            fs::read_to_string(folder.join("study-a-10.tap")).unwrap(),
+            fs::read_to_string(folder.join("Custom Program.tap")).unwrap(),
             code
+        );
+        assert!(!folder.join(suggested).exists());
+
+        fs::write(folder.join("Custom Program.tap"), "Existing custom program").unwrap();
+        panel.save_program(&mut study, &folder.join("Custom Program"));
+        assert_eq!(
+            fs::read_to_string(folder.join("Custom Program.tap")).unwrap(),
+            "Existing custom program"
         );
         assert_eq!(fs::read_to_string(&first).unwrap(), code);
         assert_eq!(
             fs::read_to_string(folder.join("study-a-9.tap")).unwrap(),
-            "Concurrent program"
+            "Existing program"
         );
     }
 
