@@ -191,3 +191,7 @@ python3 -c 'import json, pathlib; p = pathlib.Path("example-dxf/example-1-01-Bod
 ### File inbox
 
 The inbox accepts the same JSON batches under unique filenames ending in `.nest.json`. The SolidCraft plugin writes one batch per send with `"target": "active_study"`. Nest & Cut retains each request and writes a sibling `.nest.json.result` with the profile count or import error. Use a new filename for each batch or retry.
+
+## License
+
+Nest & Cut and its original SolidCraft plugin code are available under the [MIT License](LICENSE). Third-party materials and dependencies are subject to their own terms.

@@ -2,6 +2,7 @@
 name = "selected-faces-dxf"
 version = "0.3.2"
 edition = "2024"
+license = "MIT"
 
 [lib]
 crate-type = ["cdylib"]
