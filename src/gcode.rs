@@ -1,12 +1,14 @@
 use std::fmt::Write;
 
-use geo::Rect;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    geometry::{Profile, XY, xy},
+    geometry::{Profile, XY, cross, dot},
     toolpath::{ContourKind, Segment, Toolpath},
 };
+
+const CONSTANT_VELOCITY: &str = "G64 (Constant velocity)\n";
+const EXACT_STOP: &str = "G61 (Exact stop at sharp corners)\n";
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 pub enum DwellUnit {
@@ -36,6 +38,8 @@ pub struct Mach3Settings {
     pub probe_limit: f64,
     pub probe_feed: f64,
     pub dwell_unit: Option<DwellUnit>,
+    pub exact_stop_at_corners: bool,
+    pub exact_stop_min_angle: f64,
 }
 
 impl Default for Mach3Settings {
@@ -44,6 +48,8 @@ impl Default for Mach3Settings {
             probe_limit: -100.0,
             probe_feed: 400.0,
             dwell_unit: None,
+            exact_stop_at_corners: false,
+            exact_stop_min_angle: 89.0,
         }
     }
 }
@@ -66,7 +72,31 @@ impl Default for ProgramEnd {
 
 pub struct Program {
     pub code: String,
-    pub bounds: Rect,
+    motions: Vec<(usize, Motion)>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Motion {
+    pub from: XY,
+    pub segment: Segment,
+    pub start_height: f64,
+    pub end_height: f64,
+}
+
+impl Program {
+    pub fn motion_at(&self, cursor: usize) -> Option<Motion> {
+        // The post generates ASCII, including its comments, so cursor and byte indices agree.
+        let line = self
+            .code
+            .get(..cursor)?
+            .rfind('\n')
+            .map_or(0, |end| end + 1);
+        let index = self
+            .motions
+            .binary_search_by_key(&line, |&(start, _)| start)
+            .ok()?;
+        Some(self.motions[index].1)
+    }
 }
 
 pub fn mach3(
@@ -79,6 +109,9 @@ pub fn mach3(
 ) -> Result<Program, String> {
     let settings = path.settings;
     settings.validate()?;
+    if machine.exact_stop_at_corners && !(0.0..=180.0).contains(&machine.exact_stop_min_angle) {
+        return Err("Set a minimum turn angle between 0 and 180 degrees".into());
+    }
     let Some(first) = path.cuts.first() else {
         return Err("Calculate a toolpath with at least one cut".into());
     };
@@ -122,7 +155,8 @@ pub fn mach3(
         code: String::new(),
         origin,
         point: first.pierce,
-        bounds: Rect::new(first.pierce - origin, first.pierce - origin),
+        height: travel_height,
+        motions: Vec::new(),
     };
     writeln!(writer.code, "(Nest and Cut - {})", comment(study_name)).unwrap();
     writeln!(
@@ -131,9 +165,22 @@ pub fn mach3(
         dwell.label()
     )
     .unwrap();
-    writer
-        .code
-        .push_str("G21\nG90\nG17\nG15\nG91.1\nG94\nG40\nG49\nG50\nG69\nG80\nG54\nM5\n");
+    writer.code.push_str(concat!(
+        "G21 (Millimetres)\n",
+        "G90 (Absolute position coordinates)\n",
+        "G17 (XY plane for arcs)\n",
+        "G15 (Cancel polar coordinates)\n",
+        "G91.1 (Incremental I and J arc centres)\n",
+        "G94 (Feed in millimetres per minute)\n",
+        "G40 (Cancel cutter radius compensation)\n",
+        "G49 (Cancel tool length compensation)\n",
+        "G50 (Reset axis scaling)\n",
+        "G69 (Cancel coordinate rotation)\n",
+        "G80 (Cancel motion mode and canned cycles)\n",
+        "G54 (Select the sheet work offset)\n",
+        "M5 (Torch off)\n",
+    ));
+    writer.code.push_str(CONSTANT_VELOCITY);
     writeln!(writer.code, "G0 Z{}", number(travel_height)).unwrap();
     writer.rapid(first.pierce);
 
@@ -155,22 +202,27 @@ pub fn mach3(
 
         if index > 0 {
             let travel = &path.traverses[index - 1];
-            writeln!(writer.code, "G0 Z{}", number(travel.mode.height(settings))).unwrap();
+            let height = travel.mode.height(settings);
+            writer.vertical(height, format_args!("G0 Z{}", number(height)));
             for &point in &travel.points[1..] {
                 writer.rapid(point);
             }
         }
 
-        writeln!(
-            writer.code,
-            "G31 Z{} F{}",
-            number(machine.probe_limit),
-            number(machine.probe_feed)
-        )
-        .unwrap();
+        writer.vertical(
+            settings.touch_calibration,
+            format_args!(
+                "G31 Z{} F{}",
+                number(machine.probe_limit),
+                number(machine.probe_feed)
+            ),
+        );
         // Mach3 reports the trip point separately from the settled Z position.
         // Move straight to the pierce height relative to that trip, then set work Z.
-        writeln!(writer.code, "G0 Z[#2002+{}]", number(pierce_lift)).unwrap();
+        writer.vertical(
+            settings.pierce_height,
+            format_args!("G0 Z[#2002+{}]", number(pierce_lift)),
+        );
         writeln!(writer.code, "G92 Z{}", number(settings.pierce_height)).unwrap();
         writer.code.push_str("M3\n");
         if settings.pierce_delay > 0.0 {
@@ -181,17 +233,31 @@ pub fn mach3(
             )
             .unwrap();
         }
-        writeln!(
-            writer.code,
-            "G1 Z{} F{}",
-            number(settings.cutting_height),
-            number(settings.lead_speed.min(settings.cut_speed))
-        )
-        .unwrap();
+        writer.vertical(
+            settings.cutting_height,
+            format_args!(
+                "G1 Z{} F{}",
+                number(settings.cutting_height),
+                number(settings.lead_speed.min(settings.cut_speed))
+            ),
+        );
         if let Some(lead) = cut.lead_in {
             writer.cut(lead, settings.lead_speed);
         }
-        for &segment in &cut.contour {
+        let mut exact_stop = false;
+        for (index, &segment) in cut.contour.iter().enumerate() {
+            let stop_at_end = machine.exact_stop_at_corners
+                && cut.contour.get(index + 1).is_some_and(|&next| {
+                    sharp_line_corner(writer.point, segment, next, machine.exact_stop_min_angle)
+                });
+            if exact_stop != stop_at_end {
+                writer.code.push_str(if stop_at_end {
+                    EXACT_STOP
+                } else {
+                    CONSTANT_VELOCITY
+                });
+                exact_stop = stop_at_end;
+            }
             writer.cut(segment, settings.cut_speed);
         }
         if let Some(lead) = cut.lead_out {
@@ -205,26 +271,63 @@ pub fn mach3(
     } else {
         travel_height
     };
-    writeln!(writer.code, "\nG0 Z{}\nM30", number(end_height)).unwrap();
+    writer.code.push('\n');
+    writer.vertical(end_height, format_args!("G0 Z{}", number(end_height)));
+    writer.code.push_str("M30\n");
     Ok(Program {
         code: writer.code,
-        bounds: writer.bounds,
+        motions: writer.motions,
     })
+}
+
+fn sharp_line_corner(from: XY, incoming: Segment, outgoing: Segment, min_angle: f64) -> bool {
+    let (Segment::Line { to: corner }, Segment::Line { to }) = (incoming, outgoing) else {
+        return false;
+    };
+    if from == corner || corner == to {
+        return false;
+    }
+    let incoming = corner - from;
+    let outgoing = to - corner;
+    let turn = cross(incoming, outgoing)
+        .abs()
+        .atan2(dot(incoming, outgoing))
+        .to_degrees();
+    turn > 1e-9 && turn >= min_angle
 }
 
 struct Writer {
     code: String,
     origin: XY,
     point: XY,
-    bounds: Rect,
+    height: f64,
+    motions: Vec<(usize, Motion)>,
 }
 
 impl Writer {
+    fn record(&mut self, segment: Segment, end_height: f64) {
+        self.motions.push((
+            self.code.len(),
+            Motion {
+                from: self.point,
+                segment,
+                start_height: self.height,
+                end_height,
+            },
+        ));
+    }
+
+    fn vertical(&mut self, height: f64, command: std::fmt::Arguments<'_>) {
+        self.record(Segment::Line { to: self.point }, height);
+        writeln!(self.code, "{command}").unwrap();
+        self.height = height;
+    }
+
     fn rapid(&mut self, to: XY) {
         let work = to - self.origin;
+        self.record(Segment::Line { to }, self.height);
         writeln!(self.code, "G0 X{} Y{}", number(work.x), number(work.y)).unwrap();
         self.point = to;
-        self.include(to);
     }
 
     fn cut(&mut self, segment: Segment, feed: f64) {
@@ -232,6 +335,7 @@ impl Writer {
         let work = to - self.origin;
         match segment {
             Segment::Line { .. } => {
+                self.record(segment, self.height);
                 writeln!(
                     self.code,
                     "G1 X{} Y{} F{}",
@@ -243,25 +347,13 @@ impl Writer {
             }
             Segment::Arc { center, sweep, .. } => {
                 let offset = center - self.point;
-                let arm = self.point - center;
-                let radius = arm.x.hypot(arm.y);
-                let start_angle = arm.y.atan2(arm.x).to_degrees();
-                for (angle, direction) in [
-                    (0.0, xy(1.0, 0.0)),
-                    (90.0, xy(0.0, 1.0)),
-                    (180.0, xy(-1.0, 0.0)),
-                    (270.0, xy(0.0, -1.0)),
-                ] {
-                    if ((angle - start_angle) * sweep.signum()).rem_euclid(360.0) <= sweep.abs() {
-                        self.include(center + direction * radius);
-                    }
-                }
                 let command = if sweep > 0.0 { "G3" } else { "G2" };
                 let x = number(work.x);
                 let y = number(work.y);
                 let from = self.point - self.origin;
                 // A tiny arc that rounds to its start would be read as a full circle.
                 if sweep.abs() >= 180.0 || x != number(from.x) || y != number(from.y) {
+                    self.record(segment, self.height);
                     writeln!(
                         self.code,
                         "{command} X{x} Y{y} I{} J{} F{}",
@@ -274,17 +366,6 @@ impl Writer {
             }
         }
         self.point = to;
-        self.include(to);
-    }
-
-    fn include(&mut self, point: XY) {
-        let point = point - self.origin;
-        let min = self.bounds.min();
-        let max = self.bounds.max();
-        self.bounds = Rect::new(
-            xy(min.x.min(point.x), min.y.min(point.y)),
-            xy(max.x.max(point.x), max.y.max(point.y)),
-        );
     }
 }
 
@@ -312,7 +393,7 @@ fn comment(text: &str) -> String {
 mod tests {
     use super::*;
     use crate::{
-        geometry::{ORIGIN, Outline, rectangle},
+        geometry::{ORIGIN, Outline, rectangle, xy},
         import::dxf_profiles,
         toolpath::{PlasmaSettings, TravelMode, plan},
     };
@@ -322,6 +403,130 @@ mod tests {
             dwell_unit: Some(unit),
             ..Mach3Settings::default()
         }
+    }
+
+    #[test]
+    fn exact_stop_brackets_both_notch_arrivals_and_restores_cv_before_departure() {
+        let parts = [Profile::new(
+            "Notch",
+            rectangle(xy(10.0, 10.0), xy(50.0, 50.0)),
+        )];
+        let sheet = Outline::new(rectangle(ORIGIN, xy(100.0, 100.0)));
+        let mut path = plan(&sheet, &parts, PlasmaSettings::default()).unwrap();
+        let cut = &mut path.cuts[0];
+        cut.pierce = xy(18.7, 40.0);
+        cut.lead_in = None;
+        cut.lead_out = None;
+        cut.contour = vec![
+            Segment::Line { to: xy(18.7, 25.7) },
+            Segment::Line { to: xy(21.3, 25.7) },
+            Segment::Line { to: xy(21.3, 40.0) },
+            Segment::Arc {
+                to: xy(22.0, 40.7),
+                center: xy(22.0, 40.0),
+                sweep: -90.0,
+            },
+            Segment::Line { to: xy(40.0, 40.7) },
+        ];
+        let machine = setup(DwellUnit::Seconds);
+        let export = |machine| {
+            mach3(
+                "Notch",
+                &parts,
+                &path,
+                ORIGIN,
+                machine,
+                ProgramEnd::default(),
+            )
+            .unwrap()
+        };
+        let normal = export(machine);
+        let corners = export(Mach3Settings {
+            exact_stop_at_corners: true,
+            ..machine
+        });
+        let wider_threshold = export(Mach3Settings {
+            exact_stop_at_corners: true,
+            exact_stop_min_angle: 91.0,
+            ..machine
+        });
+        assert_eq!(wider_threshold.code, normal.code);
+        let feed = number(path.settings.cut_speed);
+        assert!(corners.code.contains(&format!(
+            "\n{EXACT_STOP}G1 X18.7 Y25.7 F{feed}\nG1 X21.3 Y25.7 F{feed}\n{CONSTANT_VELOCITY}G1 X21.3 Y40 F{feed}\nG2 X22 Y40.7 "
+        )));
+        assert_eq!(corners.code.matches(EXACT_STOP).count(), 1);
+        assert_eq!(corners.code.matches(CONSTANT_VELOCITY).count(), 2);
+        let (before_return, after_return) = corners.code.rsplit_once(CONSTANT_VELOCITY).unwrap();
+        assert_eq!(
+            before_return.replace(EXACT_STOP, "") + after_return,
+            normal.code
+        );
+        assert!(
+            corners
+                .motion_at(corners.code.find("G61").unwrap())
+                .is_none()
+        );
+        let arrival = corners
+            .motion_at(corners.code.find("G1 X18.7").unwrap())
+            .unwrap();
+        assert_eq!(arrival.segment.end(), xy(18.7, 25.7));
+    }
+
+    #[test]
+    fn lowering_the_threshold_includes_shallow_turns_and_skips_straight_moves() {
+        let corner = xy(1.0, 0.0);
+        let incoming = Segment::Line { to: corner };
+        for side in [-1.0, 1.0] {
+            let shallow = Segment::Line {
+                to: xy(2.0, 0.25 * side),
+            };
+            assert!(!sharp_line_corner(ORIGIN, incoming, shallow, 89.0));
+            assert!(sharp_line_corner(ORIGIN, incoming, shallow, 10.0));
+        }
+        let straight = Segment::Line { to: xy(2.0, 0.0) };
+        assert!(!sharp_line_corner(ORIGIN, incoming, straight, 0.0));
+        assert!(!sharp_line_corner(ORIGIN, incoming, incoming, 0.0));
+    }
+
+    #[test]
+    fn preview_commands_map_to_sheet_geometry_with_a_custom_origin() {
+        let parts = [Profile::new(
+            "Square",
+            rectangle(xy(20.0, 20.0), xy(70.0, 70.0)),
+        )];
+        let sheet = Outline::new(rectangle(ORIGIN, xy(100.0, 100.0)));
+        let path = plan(&sheet, &parts, PlasmaSettings::default()).unwrap();
+        let origin = xy(100.0, 10.0);
+        let program = mach3(
+            "Square",
+            &parts,
+            &path,
+            origin,
+            setup(DwellUnit::Seconds),
+            ProgramEnd::default(),
+        )
+        .unwrap();
+        let cut = &path.cuts[0];
+        let motion = |command: &str| {
+            let start = program.code.find(command).unwrap() + 1;
+            program.motion_at(start + command.len() - 1)
+        };
+        let rapid = motion("\nG0 X").unwrap();
+        assert_eq!(rapid.from, cut.pierce);
+        assert_eq!(rapid.segment.end(), cut.pierce);
+        let probe = motion("\nG31 Z").unwrap();
+        assert_eq!(probe.segment.end(), cut.pierce);
+        assert_eq!(probe.end_height, path.settings.touch_calibration);
+        let arc = motion("\nG3 X").unwrap();
+        assert_eq!(arc.from, cut.pierce);
+        assert!(matches!(arc.segment, Segment::Arc { .. }));
+        let line = motion("\nG1 X").unwrap();
+        assert_eq!(line.from, arc.segment.end());
+        assert_eq!(line.segment.end(), cut.contour[0].end());
+        assert_eq!(line.end_height, path.settings.cutting_height);
+        assert!(motion("\nM3").is_none());
+        assert!(motion("\n(Cut ").is_none());
     }
 
     #[test]
@@ -365,7 +570,9 @@ mod tests {
         )
         .unwrap()
         .code;
-        assert!(!code.lines().any(|line| matches!(line, "G61" | "G64")));
+        assert!(code.contains(&format!("M5 (Torch off)\n{CONSTANT_VELOCITY}G0 Z7.3\n")));
+        assert_eq!(code.matches(CONSTANT_VELOCITY).count(), 1);
+        assert!(!code.lines().any(|line| line.starts_with("G61")));
         let direct = "G31 Z-100 F400\nG0 Z[#2002+4]\nG92 Z3.8\nM3\nG4 P0.4\nG1 Z1.5 F2000";
         assert_eq!(code.matches(direct).count(), 3);
         assert_eq!(code.matches("\nG3 X").count(), 8);

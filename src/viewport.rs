@@ -6,6 +6,7 @@ use eframe::egui::{
 };
 
 use crate::{
+    gcode::Motion,
     geometry::{
         EntryPoint, ORIGIN, Outline, Profile, ProfileContour, XY, bounds_of, corners, polygon,
         rectangle, rotate, union, xy,
@@ -15,6 +16,7 @@ use crate::{
 };
 
 pub const ACCENT: Color32 = Color32::from_rgb(89, 187, 241);
+const PROGRAM_HIGHLIGHT: Color32 = Color32::from_rgb(255, 242, 120);
 pub const MUTED: Color32 = Color32::from_rgb(153, 170, 190);
 pub const CUT: Color32 = Color32::from_rgb(105, 235, 181);
 pub const LEAD_IN: Color32 = Color32::from_rgb(255, 190, 96);
@@ -495,6 +497,23 @@ pub(crate) fn show(ui: &mut Ui, study: &mut Study, motion: ViewMotion) -> Option
     }
     paint_axes(&painter, &study.view, rect);
     world
+}
+
+pub(crate) fn paint_program_motion(painter: &Painter, view: &View, rect: Rect, motion: Motion) {
+    let camera = view.camera(rect);
+    let stroke = Stroke::new(4.0_f32, PROGRAM_HIGHLIGHT);
+    let mut previous = camera.project_at(motion.from, motion.start_height);
+    let tolerance = (0.25 / camera.scale).min(ARC_TOLERANCE);
+    for point in motion.segment.points(motion.from, tolerance) {
+        let next = camera.project_at(point, motion.end_height);
+        if let Some(points) = camera.segment(previous, next) {
+            painter.line_segment(points, stroke);
+        }
+        previous = next;
+    }
+    if previous.visible() {
+        painter.circle_filled(previous.screen(camera.center), 4.0, PROGRAM_HIGHLIGHT);
+    }
 }
 
 fn paint_toolpath(painter: &Painter, camera: &Camera, path: &Toolpath) {

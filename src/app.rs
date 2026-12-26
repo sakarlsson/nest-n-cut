@@ -581,14 +581,22 @@ impl App {
         }
         let previous = self.nest_settings;
         let study = &mut self.studies[self.active];
-        let action = task_panel::show(ctx, canvas, "nesting-task", "Auto nest", Icon::Nest, |ui| {
-            nesting_task_contents(
-                ui,
-                study,
-                &mut self.nest_settings,
-                self.settings_error.as_deref(),
-            )
-        });
+        let action = task_panel::show(
+            ctx,
+            canvas,
+            "nesting-task",
+            "Auto nest",
+            Icon::Nest,
+            task_panel::DEFAULT_WIDTH,
+            |ui| {
+                nesting_task_contents(
+                    ui,
+                    study,
+                    &mut self.nest_settings,
+                    self.settings_error.as_deref(),
+                )
+            },
+        );
         self.nest_panel_open &= !action.closed;
         if self.nest_settings != previous
             && let Some(path) = &self.settings_path
@@ -620,6 +628,7 @@ impl App {
             "entry-task",
             "Cut Entry Points",
             Icon::EntryPoint,
+            task_panel::DEFAULT_WIDTH,
             |ui| {
                 task_study_name(ui, &study.name);
                 ui.label(if study.parts.is_empty() {
@@ -723,7 +732,6 @@ impl App {
         #[cfg(not(target_os = "linux"))]
         let view_motion = viewport::ViewMotion::default();
 
-        let mut pointer = None;
         egui::TopBottomPanel::bottom("status")
             .exact_height(28.0)
             .frame(chrome(Margin::symmetric(12, 4)))
@@ -781,12 +789,13 @@ impl App {
             .frame(Frame::NONE)
             .show(ctx, |ui| {
                 let study = &mut self.studies[self.active];
-                pointer = ui
+                let pointer = ui
                     .push_id(study.id, |ui| viewport::show(ui, study, view_motion))
                     .inner;
-            })
-            .response
-            .rect;
+                (pointer, ui.painter().clone())
+            });
+        let (pointer, canvas_painter) = canvas.inner;
+        let canvas = canvas.response.rect;
 
         self.nesting_panel(ctx, canvas);
         self.entry_panel(ctx, canvas);
@@ -794,6 +803,10 @@ impl App {
             .show(ctx, canvas, &mut self.studies[self.active]);
         self.gcode_panel
             .show(ctx, canvas, &mut self.studies[self.active]);
+        let study = &self.studies[self.active];
+        if let Some(motion) = self.gcode_panel.highlighted_motion(study.id) {
+            viewport::paint_program_motion(&canvas_painter, &study.view, canvas, motion);
+        }
         if self
             .study_defaults
             .update(defaults_before_edit, &self.studies[self.active])

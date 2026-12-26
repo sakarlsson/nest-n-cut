@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    geometry::{ORIGIN, Outline, cross, dot, norm, rectangle},
+    geometry::{ORIGIN, Outline, cross, dot, norm, rectangle, xy},
     import::dxf_profiles,
     toolpath::{PlasmaSettings, plan},
 };
@@ -215,7 +215,8 @@ fn fresh_test_part_matches_the_reference_cutting_tactics() {
         assert_eq!(code.matches("\nG0 Z7.3\n").count(), 3);
         assert!(code.ends_with("M5\n\nG0 Z7.3\nM30\n"));
     }
-    assert!(!output.lines().any(|line| matches!(line, "G61" | "G64")));
+    assert_eq!(output.matches(CONSTANT_VELOCITY).count(), 1);
+    assert!(!output.lines().any(|line| line.starts_with("G61")));
 }
 
 #[test]

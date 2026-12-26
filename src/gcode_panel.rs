@@ -4,12 +4,12 @@ use eframe::egui::{self, ComboBox, DragValue, Rect, RichText, ScrollArea, TextEd
 
 use crate::{
     app::Icon,
-    gcode::{self, DwellUnit, Mach3Settings, Program, ProgramEnd},
+    gcode::{self, DwellUnit, Mach3Settings, Motion, Program, ProgramEnd},
     geometry::XY,
     settings,
     study::Study,
     task_panel::{self, TaskAction, task_field, task_inputs, task_section, task_study_name},
-    viewport::MUTED,
+    viewport::{ACCENT, CUT, MUTED},
 };
 
 mod save_dialog;
@@ -41,6 +41,7 @@ struct Preview {
     key: PreviewKey,
     study_name: String,
     program: Result<Program, String>,
+    cursor: Option<usize>,
 }
 
 impl GcodePanel {
@@ -71,9 +72,15 @@ impl GcodePanel {
         if !self.open {
             return;
         }
-        let action = task_panel::show(ctx, canvas, "gcode-task", "G-code", Icon::Gcode, |ui| {
-            self.contents(ui, study)
-        });
+        let action = task_panel::show(
+            ctx,
+            canvas,
+            "gcode-task",
+            "G-code",
+            Icon::Gcode,
+            440.0,
+            |ui| self.contents(ui, study),
+        );
         self.open &= !action.closed;
         if action.submitted && !self.saving() {
             match self.preview.as_ref().map(|preview| &preview.program) {
@@ -93,6 +100,14 @@ impl GcodePanel {
 
     pub fn saving(&self) -> bool {
         self.save_dialog.is_some()
+    }
+
+    pub fn highlighted_motion(&self, study: u64) -> Option<Motion> {
+        let preview = self
+            .preview
+            .as_ref()
+            .filter(|preview| self.open && preview.key.study == study)?;
+        preview.program.as_ref().ok()?.motion_at(preview.cursor?)
     }
 
     pub fn show_save_dialog(&mut self, ctx: &egui::Context) -> Option<(u64, String)> {
@@ -178,6 +193,27 @@ impl GcodePanel {
                         .response
                 },
             );
+            ui.checkbox(
+                &mut self.machine.exact_stop_at_corners,
+                "Exact stop at sharp corners",
+            )
+            .on_hover_ui(corner_angle_help);
+            if self.machine.exact_stop_at_corners {
+                task_field(
+                    ui,
+                    "Min. turn angle",
+                    Some(&corner_angle_help),
+                    |ui, width| {
+                        ui.add_sized(
+                            [width, ui.spacing().interact_size.y],
+                            DragValue::new(&mut self.machine.exact_stop_min_angle)
+                                .range(0.0..=180.0)
+                                .speed(0.5)
+                                .suffix("°"),
+                        )
+                    },
+                );
+            }
             task_section(ui, "End of program");
             ui.checkbox(&mut study.program_end.retract, "Final retract")
                 .on_hover_text(
@@ -242,33 +278,15 @@ impl GcodePanel {
                         self.machine,
                         study.program_end,
                     ),
+                    cursor: None,
                 });
             }
-            let program = &self.preview.as_ref().unwrap().program;
+            let preview = self.preview.as_mut().unwrap();
+            let program = &preview.program;
             match program {
                 Ok(program) => {
                     task_section(ui, "Program preview");
-                    ui.label(format!(
-                        "{} pierces · {} high retracts",
-                        path.cuts.len(),
-                        path.high_retract_count
-                    ));
-                    let min = program.bounds.min();
-                    let max = program.bounds.max();
-                    ui.label(
-                        RichText::new(format!(
-                            "X {:.2} to {:.2} · Y {:.2} to {:.2} mm",
-                            min.x, max.x, min.y, max.y
-                        ))
-                        .color(MUTED),
-                    );
-                    let mut code = program.code.as_str();
-                    ScrollArea::both()
-                        .id_salt(("mach3-preview", study.id))
-                        .max_height(155.0)
-                        .show(ui, |ui| {
-                            ui.add(TextEdit::multiline(&mut code).code_editor().desired_rows(8));
-                        });
+                    program_preview(ui, study.id, &program.code, &mut preview.cursor);
                 }
                 Err(message) => {
                     ui.colored_label(egui::Color32::LIGHT_RED, message);
@@ -313,6 +331,94 @@ impl GcodePanel {
     }
 }
 
+fn corner_angle_help(ui: &mut Ui) {
+    use egui::{Align2, FontId, Sense, Shape, Stroke, vec2};
+
+    ui.set_width(260.0);
+    ui.label("Use G61 when the direction changes by at least this angle between two straight cuts. Lower the angle to stop at shallower turns. At 0°, every turn qualifies.");
+    let (area, painter) = ui.allocate_painter(vec2(254.0, 100.0), Sense::hover());
+    let at = |x, y| area.rect.min + vec2(x, y);
+    let corner = at(105.0, 72.0);
+    let cut = Stroke::new(2.0_f32, CUT);
+    painter.extend(Shape::dashed_line(
+        &[corner, at(234.0, 72.0)],
+        Stroke::new(1.0_f32, MUTED),
+        5.0,
+        4.0,
+    ));
+    painter.arrow(at(17.0, 72.0), vec2(88.0, 0.0), cut);
+    painter.arrow(corner, vec2(57.0, -57.0), cut);
+    let turn_arc = (0..=12)
+        .map(|step| {
+            let angle = std::f32::consts::FRAC_PI_4 * step as f32 / 12.0;
+            corner + 38.0 * vec2(angle.cos(), -angle.sin())
+        })
+        .collect();
+    painter.add(Shape::line(turn_arc, Stroke::new(1.5_f32, ACCENT)));
+    let label = |pos, text, color| {
+        painter.text(
+            pos,
+            Align2::LEFT_CENTER,
+            text,
+            FontId::proportional(11.0),
+            color,
+        );
+    };
+    label(at(18.0, 90.0), "Incoming G1", CUT);
+    label(at(170.0, 19.0), "Outgoing G1", CUT);
+    label(at(150.0, 55.0), "45° turn", ACCENT);
+    label(at(169.0, 90.0), "Straight ahead", MUTED);
+}
+
+fn program_preview(ui: &mut Ui, study: u64, mut code: &str, cursor: &mut Option<usize>) {
+    ScrollArea::both()
+        .id_salt(("mach3-preview", study))
+        .max_height(310.0)
+        .animated(false)
+        .show(ui, |ui| {
+            let mut layout = |ui: &Ui, buffer: &dyn egui::TextBuffer, _width: f32| {
+                let job = egui::text::LayoutJob::simple(
+                    buffer.as_str().into(),
+                    egui::TextStyle::Monospace.resolve(ui.style()),
+                    ui.visuals().text_color(),
+                    f32::INFINITY,
+                );
+                ui.fonts_mut(|fonts| fonts.layout_job(job))
+            };
+            let output = TextEdit::multiline(&mut code)
+                .code_editor()
+                .desired_rows(8)
+                .layouter(&mut layout)
+                .show(ui);
+            let previous = *cursor;
+            if let Some(range) = output.cursor_range {
+                *cursor = Some(range.primary.index);
+            }
+            if let Some(index) = *cursor {
+                let row_rect = |index| {
+                    output
+                        .galley
+                        .pos_from_cursor(egui::text::CCursor::new(index))
+                };
+                let row = row_rect(index);
+                let center = output.response.clicked()
+                    || previous.is_none_or(|old| row_rect(old).min.y != row.min.y);
+                let row = row.translate(output.galley_pos.to_vec2());
+                if center {
+                    let target = Rect::from_x_y_ranges(ui.clip_rect().x_range(), row.y_range());
+                    ui.scroll_to_rect(target, Some(egui::Align::Center));
+                }
+                let clip = output.text_clip_rect;
+                let band = Rect::from_x_y_ranges(clip.x_range(), row.y_range());
+                ui.painter().with_clip_rect(clip).rect_filled(
+                    band,
+                    0.0,
+                    egui::Color32::from_rgba_unmultiplied(89, 187, 241, 40),
+                );
+            }
+        });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -321,6 +427,106 @@ mod tests {
         toolpath,
     };
     use std::fs;
+
+    #[test]
+    fn clicking_a_program_row_and_using_arrows_follows_commands() {
+        let ctx = egui::Context::default();
+        let code = format!(
+            "G1 X12 Y20 F1200\nG2 X12 Y25 I0 J2.5 F1200\nM5\n{}",
+            "G1 X9 Y2 F1200\n".repeat(50)
+        );
+        let mut cursor = None;
+        let frame = |cursor: &mut Option<usize>, events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(240.0, 360.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default()
+                        .show(ctx, |ui| program_preview(ui, 1, &code, cursor));
+                },
+            )
+        };
+        let output = frame(&mut cursor, vec![]);
+        assert!(cursor.is_none());
+        let pos = output
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) if text.galley.text() == code => Some(
+                    text.pos
+                        + text
+                            .galley
+                            .pos_from_cursor(egui::text::CCursor::new(4))
+                            .center()
+                            .to_vec2(),
+                ),
+                _ => None,
+            })
+            .unwrap();
+        frame(&mut cursor, vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            frame(
+                &mut cursor,
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+        }
+        let row = |cursor: Option<usize>| {
+            code[..cursor.unwrap()]
+                .bytes()
+                .filter(|&b| b == b'\n')
+                .count()
+        };
+        assert_eq!(row(cursor), 0);
+        for (key, expected) in [
+            (egui::Key::ArrowDown, 1),
+            (egui::Key::ArrowDown, 2),
+            (egui::Key::ArrowUp, 1),
+        ]
+        .into_iter()
+        .chain((2..=24).map(|row| (egui::Key::ArrowDown, row)))
+        {
+            frame(
+                &mut cursor,
+                vec![egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+            assert_eq!(row(cursor), expected);
+        }
+        let scrolled = frame(&mut cursor, vec![]);
+        let (row_y, center_y) = scrolled
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) if text.galley.text() == code => {
+                    let row = text
+                        .galley
+                        .pos_from_cursor(egui::text::CCursor::new(cursor.unwrap()));
+                    Some((text.pos.y + row.center().y, clipped.clip_rect.center().y))
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert!(
+            (row_y - center_y).abs() < 4.0,
+            "row {row_y}, center {center_y}"
+        );
+    }
 
     #[test]
     fn save_modal_selects_a_folder_and_uses_the_highest_existing_version() {
@@ -438,6 +644,7 @@ mod tests {
                 probe_limit: -6.0,
                 probe_feed: 300.0,
                 dwell_unit: Some(DwellUnit::Seconds),
+                ..Mach3Settings::default()
             },
             ..GcodePanel::default()
         };
@@ -502,8 +709,19 @@ mod tests {
                 .ends_with("G0 Z200\nM30\n")
         );
 
+        let first_rapid = |preview: &Preview| {
+            let code = &preview.program.as_ref().unwrap().code;
+            let mut words = code
+                .lines()
+                .find(|line| line.starts_with("G0 X"))
+                .unwrap()
+                .split_whitespace()
+                .skip(1);
+            let mut coord = || words.next().unwrap()[1..].parse::<f64>().unwrap();
+            xy(coord(), coord())
+        };
         let preview = panel.preview.as_ref().unwrap();
-        let before = preview.program.as_ref().unwrap().bounds;
+        let before = first_rapid(preview);
         let revision = preview.key.toolpath;
         study.set_sheet_origin(Some(xy(70.0, 15.0)));
         let (action, _) = draw(&mut panel, &mut study, vec![]);
@@ -511,11 +729,9 @@ mod tests {
         let preview = panel.preview.as_ref().unwrap();
         assert_eq!(preview.key.origin, xy(70.0, 15.0));
         assert_eq!(preview.key.toolpath, revision);
-        let after = preview.program.as_ref().unwrap().bounds;
-        for (before, after) in [(before.min(), after.min()), (before.max(), after.max())] {
-            assert!((before.x - after.x - 65.0).abs() < 1e-9);
-            assert!((before.y - after.y - 10.0).abs() < 1e-9);
-        }
+        let after = first_rapid(preview);
+        assert!((before.x - after.x - 65.0).abs() < 1e-9);
+        assert!((before.y - after.y - 10.0).abs() < 1e-9);
 
         study.invalidate_toolpath();
         let (action, _) = draw(&mut panel, &mut study, vec![]);

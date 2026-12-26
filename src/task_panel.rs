@@ -8,7 +8,7 @@ use crate::{
     viewport::{ACCENT, MUTED},
 };
 
-const CARD_WIDTH: f32 = 306.0;
+pub(crate) const DEFAULT_WIDTH: f32 = 306.0;
 const HEADER_HEIGHT: f32 = 40.0;
 const FOOTER_HEIGHT: f32 = 48.0;
 const BODY_INSET: i8 = 12;
@@ -35,6 +35,7 @@ pub(crate) fn show(
     id: &'static str,
     title: &str,
     icon: Icon,
+    preferred_width: f32,
     contents: impl FnOnce(&mut Ui) -> TaskAction,
 ) -> TaskResponse {
     let bounds = canvas.shrink(10.0);
@@ -42,7 +43,7 @@ pub(crate) fn show(
     if bounds.width() < 2.0 * FRAME_STROKE || bounds.height() < chrome_height {
         return TaskResponse::default();
     }
-    let width = CARD_WIDTH.min(bounds.width() - 2.0 * FRAME_STROKE);
+    let width = preferred_width.min(bounds.width() - 2.0 * FRAME_STROKE);
     let right = bounds.right() - width - 2.0 * FRAME_STROKE;
     let room_for_body = (bounds.height() - chrome_height).min(96.0);
     let lowest = (bounds.bottom() - chrome_height - room_for_body).max(bounds.top());

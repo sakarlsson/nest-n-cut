@@ -201,6 +201,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("mach3.json");
         let defaults = Mach3Settings::default();
+        assert_eq!(defaults.exact_stop_min_angle, 89.0);
         assert_eq!(load_mach3(&path).unwrap(), defaults);
         fs::write(
             &path,
@@ -217,6 +218,8 @@ mod tests {
         let custom = Mach3Settings {
             probe_limit: -35.0,
             probe_feed: 250.0,
+            exact_stop_at_corners: true,
+            exact_stop_min_angle: 30.0,
             ..defaults
         };
         save_mach3(&path, &custom).unwrap();

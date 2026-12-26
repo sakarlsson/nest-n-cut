@@ -65,6 +65,7 @@ impl ToolpathPanel {
             "toolpath-task",
             "Toolpath Planner",
             Icon::Toolpath,
+            task_panel::DEFAULT_WIDTH,
             |ui| {
                 self.contents(ui, study);
 
