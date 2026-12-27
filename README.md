@@ -5,14 +5,16 @@ Warning: This is early stuff.
 Nest & Cut is desktop app for arranging DXF profiles
 on plasma cutting stock.
 
+It integrates with SolidCraft, using a plugin, to easily send profiles
+over to nest-n-cut.  Just select faces and invoke the plugin and the
+faces show up in the current study.
+
 ![Nest & Cut showing four nested profiles, their cut order, and the Toolpath Planner](assets/nest-n-cut-screenshot.png)
 
-It integrates with Solidcraft using a plugin so that you easily can
-send profiles to nest-n-cut.  Just select faces and invoke the plugin,
-and the faces show up in the current study.
-
-This application is just roughed out at the moment.  I have not even
-tested the generated g-code much at all.
+This application is just roughed out at the moment, but I have already
+used it to cut a number of parts - and for me this is clearly better
+than the workflow in Fusion360 with its CAM (for plasma cutting that
+is).
 
 ## Build
 
@@ -21,16 +23,15 @@ yet.  But just use an AI agent - it should be easy.
 
 ## Comparison to fusion360 
 
-I have used Fusion360 and its CAM with a Mach3 plasma I built
-myself. But as I try to move to Solidcraft I had to fix the CAM 
-part. 
+I have used Fusion360 and its CAM with a Mach3 plasma.  But as I try
+to move to SolidCraft I had to do something about CAM for plasma.
 
-Now with Solidcraft + Nest-N-Cut I think I have found a much better
+Now with SolidCraft and Nest-N-Cut I think I have found a much better
 workflow than in Fusion - at least for the stuff I do. For example, in
-Fusion I first have to arrange all profiles I want to cut on a plane -
-which is very tedious.
+Fusion I first have to arrange all profiles I want to cut on a plane, 
+and then go through an inflexible CAM setup. 
 
-With Nest-N-Cut I can freely model my project, in 3D, in Solidcraft,
+With Nest-N-Cut I can freely model my project, in 3D, in SolidCraft,
 and just select the faces in the model, run the plugin, and they all
 show up flat (!) on the cut plane in nest-n-cut directly - so much
 faster.
@@ -46,16 +47,16 @@ plasma system if the G-code makes sense.
 
 ## Nesting
 
-It has a simple nesting algorithm, but I think it will often do the
-job for the typical hobby project, where you have just handful of
+It has two simple nesting algorithms, but I think it will often do the
+job for the typical hobby project, where you have just a handful of
 profiles to cut at a time.
 
-You can nest manually as well - (which is way easier than in Fusion)
+You can nest manually as well - which is way easier than in Fusion.
 
 ## Tool paths
 
 I think fusion often makes a bad job creating tool paths - 
-Nest-N-Cut is already superior. 
+here Nest-N-Cut is already superior:
 
 * Nest-N-Cut will try to cut parts and holes in an order that avoids
   travel over loose parts (as they can flip and cause collisions).
@@ -71,8 +72,8 @@ cut.
 
 I have added an "early lead out" feature, so the end of a cut will
 lead out early, and the kerf cross will happen a bit away from the
-contour. I hope this can help mitigate the start/stop notch - remains
-to evaluate this.
+contour. I hope this can help mitigate the start/stop notch - it
+remains to evaluate this.
 
 
 ## What is not done.
@@ -81,7 +82,7 @@ to evaluate this.
 * More real life testing.
 * More advanced nesting.
 * Better manual nesting - where you can rotate parts in not just 90 deg. 
-* and a lots more...
+* and a bunch more...
 
 
 # Here follows the AI generated part of the README:
