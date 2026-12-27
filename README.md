@@ -11,6 +11,8 @@ faces show up in the current study.
 
 ![Nest & Cut showing four nested profiles, their cut order, and the Toolpath Planner](assets/nest-n-cut-screenshot.png)
 
+![SolidCraft with a part face selected and the plugin dialog open](assets/solidcraft-screenshot.png)
+
 This application is just roughed out at the moment, but I have already
 used it to cut a number of parts - and for me this is clearly better
 than the workflow in Fusion360 with its CAM (for plasma cutting that
