@@ -193,10 +193,7 @@ fn reflect(points: Vec<XY>, curves: &mut [CurveEdge], sign: f64) -> Vec<XY> {
     let reflect = |p: XY| xy(sign * p.x, p.y);
     if sign < 0.0 {
         for curve in curves {
-            *curve = curve.map(reflect);
-            if let Segment::Arc { sweep, .. } = &mut curve.movement {
-                *sweep = -*sweep;
-            }
+            *curve = curve.flip_x();
         }
     }
     points.into_iter().map(reflect).collect()

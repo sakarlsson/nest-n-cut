@@ -16,6 +16,9 @@ use crate::{
 };
 
 mod rectangle_tool;
+mod rotation_handle;
+
+use rotation_handle::{Handle, Rotation};
 
 pub const ACCENT: Color32 = Color32::from_rgb(89, 187, 241);
 const PROGRAM_HIGHLIGHT: Color32 = Color32::from_rgb(255, 242, 120);
@@ -79,6 +82,8 @@ enum Gesture {
         start: XY,
         last: XY,
     },
+    Resize(rectangle_tool::Resize),
+    Rotate(Rotation),
 }
 
 pub struct View {
@@ -116,8 +121,46 @@ impl Default for View {
 }
 
 impl View {
+    pub(crate) fn shortcut_hints(
+        &self,
+        has_parts: bool,
+        has_selection: bool,
+        keyboard: bool,
+    ) -> impl Iterator<Item = &'static str> {
+        [
+            match self.tool {
+                Tool::Rectangle | Tool::Polygon => Some("Esc   Cancel sheet drawing"),
+                Tool::Origin => Some("Esc   Cancel origin placement"),
+                Tool::CutContours | Tool::EntryPoints { .. } => Some("Esc   Return to Select"),
+                Tool::Select if matches!(self.gesture, Gesture::Resize(_)) => {
+                    Some("Esc   Cancel sheet resize")
+                }
+                Tool::Select => None,
+            },
+            self.rectangle
+                .is_some()
+                .then_some("Tab   Switch width and height"),
+            (keyboard && self.tool == Tool::Polygon && self.polygon.len() >= 3)
+                .then_some("Enter   Finish polygon"),
+            (keyboard && self.tool == Tool::Polygon && !self.polygon.is_empty())
+                .then_some("Backspace   Remove last vertex"),
+            (self.tool == Tool::Select && has_selection)
+                .then_some("Ctrl+drag rotation grip   Free rotate"),
+            (self.tool == Tool::Select && has_parts).then_some("Shift+click   Toggle selection"),
+            self.tool.can_orbit().then_some("Ctrl+left-drag   Orbit"),
+        ]
+        .into_iter()
+        .flatten()
+    }
+
     pub fn moving_parts(&self) -> bool {
-        matches!(self.gesture, Gesture::Move { .. })
+        matches!(self.gesture, Gesture::Move { .. } | Gesture::Rotate(_))
+    }
+
+    pub(crate) fn cancel_rotation(&mut self) {
+        if matches!(self.gesture, Gesture::Rotate(_)) {
+            self.gesture = Gesture::None;
+        }
     }
 
     pub fn request_fit(&mut self) {
@@ -351,26 +394,28 @@ pub(crate) fn show(ui: &mut Ui, study: &mut Study, motion: ViewMotion) -> Option
 
     let hover = response.hover_pos();
     let pointer = ui.input(|input| input.pointer.interact_pos());
-    let (delta, left_down, control_press) = ui.input(|input| {
-        let control_press = input.events.iter().rev().find_map(|event| match event {
+    let (delta, left_down, primary_press) = ui.input(|input| {
+        let primary_press = input.events.iter().rev().find_map(|event| match event {
             egui::Event::PointerButton {
+                pos,
                 button: PointerButton::Primary,
                 pressed: true,
                 modifiers,
-                ..
-            } => Some(modifiers.ctrl),
+            } => Some((*pos, modifiers.ctrl)),
             _ => None,
         });
         (
             input.pointer.delta(),
             input.pointer.primary_down(),
-            control_press,
+            primary_press,
         )
     });
-    let view = &mut study.view;
-    if let Some(ctrl) = control_press {
-        view.primary_orbit = ctrl && view.tool.can_orbit();
+    if let Some((pos, ctrl)) = primary_press {
+        let view = &study.view;
+        study.view.primary_orbit =
+            ctrl && view.tool.can_orbit() && Handle::pick(study, &view.camera(rect), pos).is_none();
     }
+    let view = &mut study.view;
     if let Some(mouse) = hover {
         let zoom = ui.input(|input| {
             let scroll = f64::from(input.smooth_scroll_delta.y);
@@ -412,14 +457,20 @@ pub(crate) fn show(ui: &mut Ui, study: &mut Study, motion: ViewMotion) -> Option
     {
         let start = ui.input(|input| input.pointer.press_origin()).or(pointer);
         edit(ui, &response, study, &camera, start, pointer);
+    } else if matches!(study.view.gesture, Gesture::Resize(_) | Gesture::Rotate(_)) {
+        study.view.gesture = Gesture::None;
     }
     study.refresh_spacing(ui.ctx());
 
     painter.rect_filled(rect, 0.0, CANVAS);
     paint_grid(&painter, &camera, rect, study.sheet_origin());
+    let resize_preview = match &study.view.gesture {
+        Gesture::Resize(resize) => Some(Outline::new(resize.preview.to_polygon())),
+        _ => None,
+    };
     paint_outline(
         &painter,
-        &study.sheet,
+        resize_preview.as_ref().unwrap_or(&study.sheet),
         &camera,
         |p| p,
         Color32::from_rgba_unmultiplied(79, 125, 162, 34),
@@ -497,6 +548,15 @@ pub(crate) fn show(ui: &mut Ui, study: &mut Study, motion: ViewMotion) -> Option
         painter.circle_stroke(point, 8.0, Stroke::new(1.0_f32, ACCENT));
     }
     paint_axes(&painter, &study.view, rect);
+    if study.view.tool == Tool::Select && study.nesting.is_none() {
+        for &index in &study.selected {
+            if let Some(handle) = Handle::project(&study.parts[index], &camera) {
+                let active =
+                    matches!(&study.view.gesture, Gesture::Rotate(drag) if drag.index == index);
+                handle.paint(&painter, active);
+            }
+        }
+    }
     if let Some(draft) = &mut study.view.rectangle {
         rectangle_tool::dimensions(ui, &response, draft);
     }
@@ -615,6 +675,13 @@ fn snapped(point: XY) -> XY {
     xy(point.x.round(), point.y.round())
 }
 
+fn segment_pick([a, b]: [Pos2; 2], pointer: Pos2) -> (Pos2, f32) {
+    let delta = b - a;
+    let fraction = (pointer - a).dot(delta) / delta.length_sq().max(f32::EPSILON);
+    let on_screen = a + delta * fraction.clamp(0.0, 1.0);
+    (on_screen, pointer.distance_sq(on_screen))
+}
+
 fn pick_edge(
     parts: &[Profile],
     camera: &Camera,
@@ -626,11 +693,8 @@ fn pick_edge(
         let project = |point| camera.project(part.transform(point));
         for (contour, ring) in part.outline.contours() {
             for (edge_index, edge) in ring.lines().enumerate() {
-                if let Some([a, b]) = camera.segment(project(edge.start), project(edge.end)) {
-                    let delta = b - a;
-                    let fraction = (pointer - a).dot(delta) / delta.length_sq().max(f32::EPSILON);
-                    let on_screen = a + delta * fraction.clamp(0.0, 1.0);
-                    let distance = pointer.distance_sq(on_screen);
+                if let Some(segment) = camera.segment(project(edge.start), project(edge.end)) {
+                    let (on_screen, distance) = segment_pick(segment, pointer);
                     if distance < best_distance {
                         best_distance = distance;
                         closest = Some((index, contour, edge_index, edge, on_screen));
@@ -767,6 +831,87 @@ fn edit(
         Tool::Select => {
             let extend = ui.input(|input| input.modifiers.shift);
             let started = response.drag_started_by(PointerButton::Primary);
+            if started
+                && let Some(press) = press
+                && let Some((index, handle)) = Handle::pick(study, camera, press)
+                && let Some(start) = camera.world(press)
+            {
+                study.view.gesture = Gesture::Rotate(Rotation::new(
+                    index,
+                    &study.parts[index],
+                    handle,
+                    press,
+                    start,
+                ));
+            }
+            if let Gesture::Rotate(rotation) = &mut study.view.gesture {
+                let part = &mut study.parts[rotation.index];
+                let changed = pointer.is_some_and(|point| {
+                    let free = ui.input(|input| input.modifiers.ctrl);
+                    let angle = rotation.angle(camera, point, free);
+                    let changed = angle != part.angle;
+                    part.angle = angle;
+                    changed
+                });
+                let rotated = part.angle != rotation.start_angle;
+                if stopped {
+                    study.view.gesture = Gesture::None;
+                } else {
+                    ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+                }
+                if changed {
+                    study.invalidate_toolpath();
+                }
+                if stopped && rotated {
+                    study.status = "Rotated part".into();
+                }
+                return;
+            }
+            if started
+                && let Some(press) = press
+                && let Some(edge) = rectangle_tool::Edge::pick(&study.sheet, camera, press)
+                && let Some(start) = camera.world(press)
+            {
+                study.view.gesture =
+                    Gesture::Resize(rectangle_tool::Resize::new(edge, study.sheet.bounds, start));
+            }
+            if let Gesture::Resize(resize) = &mut study.view.gesture {
+                if ui.input(|input| input.key_pressed(Key::Escape)) {
+                    study.view.gesture = Gesture::None;
+                    study.status = "Sheet resize cancelled".into();
+                    return;
+                }
+                if let Some(point) = world {
+                    resize.follow(point);
+                }
+                if stopped {
+                    let bounds = resize.preview;
+                    study.view.gesture = Gesture::None;
+                    if study.sheet.bounds != bounds {
+                        study.resize_sheet(bounds);
+                        study.status = "Sheet resized".into();
+                    }
+                } else {
+                    ui.ctx().set_cursor_icon(resize.edge.cursor());
+                }
+                return;
+            }
+            if let Some(point) = response.hover_pos() {
+                if Handle::pick(study, camera, point).is_some() {
+                    ui.ctx().set_cursor_icon(CursorIcon::Grab);
+                    response
+                        .clone()
+                        .on_hover_text("Drag to rotate · Hold Ctrl for free rotation");
+                } else if let Some(edge) = rectangle_tool::Edge::pick(&study.sheet, camera, point) {
+                    ui.ctx().set_cursor_icon(edge.cursor());
+                }
+            }
+            if clicked
+                && !extend
+                && pointer.is_some_and(|point| Handle::pick(study, camera, point).is_some())
+            {
+                return;
+            }
             if clicked || started {
                 let origin = if started {
                     press.and_then(|point| camera.world(point))
@@ -1435,8 +1580,8 @@ mod tests {
         };
 
         frame(&mut study, vec![]);
-        let start = study.view.camera(canvas).screen(xy(150.0, 100.0)).unwrap();
-        let end = study.view.camera(canvas).screen(xy(180.0, 110.0)).unwrap();
+        let start = study.view.camera(canvas).screen(xy(165.0, 100.0)).unwrap();
+        let end = study.view.camera(canvas).screen(xy(195.0, 110.0)).unwrap();
         frame(
             &mut study,
             vec![egui::Event::PointerMoved(start), press(start, true)],
@@ -1458,6 +1603,193 @@ mod tests {
         assert_eq!(study.sheet.bounds.min(), xy(20.0, 20.0));
         assert_eq!(study.sheet.bounds.max(), xy(260.0, 140.0));
         assert_eq!(study.sheet_origin(), xy(20.0, 20.0));
+    }
+
+    #[test]
+    fn rotation_handle_snaps_unless_control_is_held() {
+        let ctx = egui::Context::default();
+        let mut study = Study::new(1, "Study".into());
+        let pivot = xy(150.0, 100.0);
+        study.append(vec![
+            Profile::new("Part", rectangle(xy(130.0, 85.0), xy(170.0, 115.0))),
+            Profile::new("Neighbor", rectangle(xy(210.0, 85.0), xy(240.0, 115.0))),
+        ]);
+        study.selected.clear();
+        let canvas = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+        let frame = |study: &mut Study, modifiers, events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(canvas),
+                    modifiers,
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default()
+                        .frame(egui::Frame::NONE)
+                        .show(ctx, |ui| {
+                            show(ui, study, ViewMotion::default());
+                        });
+                },
+            )
+        };
+        let plain = egui::Modifiers::NONE;
+        let ctrl = egui::Modifiers::CTRL;
+        frame(&mut study, plain, vec![]);
+        let camera = study.view.camera(canvas);
+        let center = camera.screen(pivot).unwrap();
+        let button = |pos, pressed, modifiers| egui::Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers,
+        };
+        let begin = |study: &mut Study, pos, modifiers| {
+            frame(
+                study,
+                modifiers,
+                vec![egui::Event::PointerMoved(pos), button(pos, true, modifiers)],
+            );
+        };
+        begin(&mut study, center, plain);
+        let selected = frame(&mut study, plain, vec![button(center, false, plain)]);
+        assert_eq!(study.selected, [0].into());
+        let radius = selected
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                Shape::Circle(circle)
+                    if circle.center == center && circle.stroke.color == ACCENT =>
+                {
+                    Some(circle.radius)
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert!(radius >= 24.0);
+        let grip_position = |output: &egui::FullOutput| {
+            output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    Shape::Circle(circle)
+                        if circle.stroke.color == ACCENT
+                            && (circle.center.distance(center) - radius).abs() < 0.01 =>
+                    {
+                        Some(circle.center)
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        assert_eq!(
+            frame(
+                &mut study,
+                plain,
+                vec![egui::Event::PointerMoved(grip_position(&selected))]
+            )
+            .platform_output
+            .cursor_icon,
+            CursorIcon::Grab
+        );
+
+        // A center grab uses horizontal motion and can change snapping mid-drag.
+        let end = center + vec2(13.0, 0.0);
+        begin(&mut study, center, plain);
+        frame(&mut study, plain, vec![egui::Event::PointerMoved(end)]);
+        assert_eq!(study.parts[0].angle, 15.0);
+        frame(&mut study, ctrl, vec![]);
+        assert_eq!(study.parts[0].angle, 13.0);
+        let released = frame(&mut study, ctrl, vec![button(end, false, ctrl)]);
+        assert_eq!(study.parts[0].angle, 13.0);
+
+        // The visible grip follows the part's angle around the pivot.
+        let start = grip_position(&released);
+        let rim = camera.world(start).unwrap() - pivot;
+        let end = camera.screen(pivot + rotate(rim, 37.0)).unwrap();
+        begin(&mut study, start, ctrl);
+        let dragging = frame(&mut study, ctrl, vec![egui::Event::PointerMoved(end)]);
+        assert_eq!(dragging.platform_output.cursor_icon, CursorIcon::Grabbing);
+        assert!(grip_position(&dragging).distance(end) < 0.01);
+        frame(&mut study, ctrl, vec![button(end, false, ctrl)]);
+        assert!((study.parts[0].angle - 50.0).abs() < 0.001);
+        assert_eq!(study.parts[0].position, pivot);
+        assert_eq!(study.parts[1].angle, 0.0);
+        assert!(!study.view.orbit);
+        assert!(!study.view.moving_parts());
+    }
+
+    #[test]
+    fn dragging_a_sheet_edge_resizes_only_that_edge() {
+        let ctx = egui::Context::default();
+        let mut study = Study::new(1, "Study".into());
+        let origin = xy(50.0, 60.0);
+        study.set_sheet_origin(Some(origin));
+        let canvas = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+        let frame = |study: &mut Study, events| viewport_frame(&ctx, study, canvas, events);
+        let press = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&mut study, vec![]);
+        let camera = study.view.camera(canvas);
+        for (start, end, cursor, min, max) in [
+            (
+                xy(299.0, 100.0),
+                xy(279.0, 115.0),
+                CursorIcon::ResizeHorizontal,
+                ORIGIN,
+                xy(280.0, 200.0),
+            ),
+            (
+                xy(120.0, 200.0),
+                xy(115.0, 175.0),
+                CursorIcon::ResizeVertical,
+                ORIGIN,
+                xy(280.0, 175.0),
+            ),
+            (
+                xy(0.0, 80.0),
+                xy(25.0, 60.0),
+                CursorIcon::ResizeHorizontal,
+                xy(25.0, 0.0),
+                xy(280.0, 175.0),
+            ),
+            (
+                xy(120.0, 0.0),
+                xy(135.0, 180.0),
+                CursorIcon::ResizeVertical,
+                xy(25.0, 174.0),
+                xy(280.0, 175.0),
+            ),
+        ] {
+            let start = camera.screen(start).unwrap();
+            let end = camera.screen(end).unwrap();
+            let before = study.sheet.bounds;
+            let hovered = frame(&mut study, vec![egui::Event::PointerMoved(start)]);
+            assert_eq!(hovered.platform_output.cursor_icon, cursor);
+            frame(&mut study, vec![press(start, true)]);
+            frame(&mut study, vec![egui::Event::PointerMoved(end)]);
+            assert!(matches!(&study.view.gesture, Gesture::Resize(resize)
+                if resize.preview == geo::Rect::new(min, max)));
+            assert_eq!(study.sheet.bounds, before);
+            frame(&mut study, vec![press(end, false)]);
+            assert_eq!(study.sheet.bounds, geo::Rect::new(min, max));
+            assert_eq!(study.sheet_origin(), origin);
+        }
+
+        study.set_sheet(polygon(vec![ORIGIN, xy(300.0, 0.0), xy(0.0, 200.0)]).unwrap());
+        let before = study.sheet.shape.clone();
+        let start = camera.screen(xy(150.0, 0.0)).unwrap();
+        let end = camera.screen(xy(150.0, 40.0)).unwrap();
+        let hovered = frame(&mut study, vec![egui::Event::PointerMoved(start)]);
+        assert_eq!(hovered.platform_output.cursor_icon, CursorIcon::Default);
+        frame(&mut study, vec![press(start, true)]);
+        frame(&mut study, vec![egui::Event::PointerMoved(end)]);
+        frame(&mut study, vec![press(end, false)]);
+        assert_eq!(study.sheet.shape, before);
     }
 
     #[test]
@@ -1601,7 +1933,7 @@ mod tests {
     }
 
     #[test]
-    fn dropping_a_profile_updates_the_clearance_warning() {
+    fn dragging_a_profile_updates_the_clearance_warning_before_release() {
         let ctx = egui::Context::default();
         let mut study = Study::new(1, "Study".into());
         study.append(vec![
@@ -1610,30 +1942,48 @@ mod tests {
         ]);
         study.selected.clear();
         let canvas = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
-        viewport_frame(&ctx, &mut study, canvas, vec![]);
+        let frame = |study: &mut Study, events| viewport_frame(&ctx, study, canvas, events);
+        frame(&mut study, vec![]);
         let camera = study.view.camera(canvas);
-        let mut drag = |from, to| {
-            let from = camera.screen(from).unwrap();
-            let to = camera.screen(to).unwrap();
-            let press = |pos, pressed| egui::Event::PointerButton {
-                pos,
-                button: PointerButton::Primary,
-                pressed,
-                modifiers: egui::Modifiers::NONE,
-            };
-            for events in [
-                vec![egui::Event::PointerMoved(from), press(from, true)],
-                vec![egui::Event::PointerMoved(to)],
-                vec![press(to, false)],
-            ] {
-                viewport_frame(&ctx, &mut study, canvas, events);
-            }
-            study.spacing_warning().is_some()
-                && study.has_spacing_conflict(0)
-                && study.has_spacing_conflict(1)
+        let start = camera.screen(xy(190.0, 105.0)).unwrap();
+        let too_close = camera.screen(xy(164.0, 105.0)).unwrap();
+        let press = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
         };
-        assert!(drag(xy(190.0, 105.0), xy(164.0, 105.0)));
-        assert!(!drag(xy(164.0, 105.0), xy(190.0, 105.0)));
-        assert!(study.spacing_warning().is_none());
+        frame(
+            &mut study,
+            vec![egui::Event::PointerMoved(start), press(start, true)],
+        );
+
+        let assert_warning = |study: &Study, output: egui::FullOutput, expected| {
+            assert_eq!(study.spacing_warning().is_some(), expected);
+            assert_eq!(study.has_spacing_conflict(0), expected);
+            assert_eq!(study.has_spacing_conflict(1), expected);
+            let orange_outlines = output
+                .shapes
+                .iter()
+                .filter(|shape| {
+                    matches!(
+                        &shape.shape,
+                        Shape::Path(path) if path.closed && matches!(
+                            path.stroke.color,
+                            egui::epaint::ColorMode::Solid(color) if color == SPACING_WARNING
+                        )
+                    )
+                })
+                .count();
+            assert_eq!(orange_outlines, if expected { 2 } else { 0 });
+        };
+        for (point, expected) in [(too_close, true), (start, false), (too_close, true)] {
+            let output = frame(&mut study, vec![egui::Event::PointerMoved(point)]);
+            assert!(study.view.moving_parts());
+            assert_warning(&study, output, expected);
+        }
+        let output = frame(&mut study, vec![press(too_close, false)]);
+        assert!(!study.view.moving_parts());
+        assert_warning(&study, output, true);
     }
 }

@@ -118,6 +118,17 @@ impl Profile {
         rotate(point, self.angle) + self.position
     }
 
+    pub fn flip_left_right(&mut self) {
+        // Reflect locally and negate the angle to mirror across sheet Y through the pivot.
+        // Keep contour and edge order so cut settings and entry points retain their indices.
+        let shape = self.outline.shape.map_coords(|point| xy(-point.x, point.y));
+        self.outline = Arc::new(Outline::new(shape));
+        for curve in Arc::make_mut(&mut self.curves).values_mut().flatten() {
+            *curve = curve.flip_x();
+        }
+        self.angle = -self.angle;
+    }
+
     pub fn with_curves(mut self, contours: BTreeMap<ProfileContour, Vec<CurveEdge>>) -> Self {
         self.curves = Arc::new(
             contours

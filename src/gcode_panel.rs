@@ -111,6 +111,15 @@ impl GcodePanel {
         preview.program.as_ref().ok()?.motion_at(preview.cursor?)
     }
 
+    pub fn preview_has_focus(&self, ctx: &egui::Context, study: u64) -> bool {
+        self.open
+            && self
+                .preview
+                .as_ref()
+                .is_some_and(|preview| preview.key.study == study && preview.program.is_ok())
+            && ctx.memory(|memory| memory.has_focus(program_preview_id(study)))
+    }
+
     fn initial_export_folder(&self) -> Option<PathBuf> {
         self.last_export_folder
             .as_ref()
@@ -378,6 +387,10 @@ fn corner_angle_help(ui: &mut Ui) {
     label(at(169.0, 90.0), "Straight ahead", MUTED);
 }
 
+fn program_preview_id(study: u64) -> egui::Id {
+    egui::Id::new(("mach3-preview-code", study))
+}
+
 fn program_preview(ui: &mut Ui, study: u64, mut code: &str, cursor: &mut Option<usize>) {
     ScrollArea::both()
         .id_salt(("mach3-preview", study))
@@ -394,6 +407,7 @@ fn program_preview(ui: &mut Ui, study: u64, mut code: &str, cursor: &mut Option<
                 ui.fonts_mut(|fonts| fonts.layout_job(job))
             };
             let output = TextEdit::multiline(&mut code)
+                .id(program_preview_id(study))
                 .code_editor()
                 .desired_rows(8)
                 .layouter(&mut layout)

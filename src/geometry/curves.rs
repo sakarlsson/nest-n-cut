@@ -71,6 +71,14 @@ impl CurveEdge {
         }
     }
 
+    pub fn flip_x(self) -> Self {
+        let mut edge = self.map(|point| xy(-point.x, point.y));
+        if let Segment::Arc { sweep, .. } = &mut edge.movement {
+            *sweep = -*sweep;
+        }
+        edge
+    }
+
     pub fn reversed(self) -> Self {
         let movement = match self.movement {
             Segment::Line { .. } => Segment::Line { to: self.start },

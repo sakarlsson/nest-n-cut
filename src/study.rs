@@ -192,8 +192,17 @@ impl Study {
     }
 
     pub fn set_sheet(&mut self, shape: geo::Polygon) {
+        self.custom_sheet_origin = None;
+        self.update_sheet(shape);
+    }
+
+    pub fn resize_sheet(&mut self, bounds: Rect) {
+        self.update_sheet(bounds.to_polygon());
+    }
+
+    fn update_sheet(&mut self, shape: geo::Polygon) {
         self.sheet = Outline::new(shape);
-        self.set_sheet_origin(None);
+        self.sheet_revision += 1;
         self.invalidate_toolpath();
     }
 
@@ -271,6 +280,7 @@ impl Study {
     }
 
     pub fn take_selected(&mut self) -> Vec<Profile> {
+        self.view.cancel_rotation();
         self.invalidate_toolpath();
         let selected = std::mem::take(&mut self.selected);
         let mut original_index = 0;
@@ -300,6 +310,18 @@ impl Study {
         }
         self.invalidate_toolpath();
         self.status = "Rotated selection".into();
+    }
+
+    pub fn flip_selected(&mut self) {
+        if self.selected.is_empty() {
+            return;
+        }
+        self.view.cancel_rotation();
+        for &index in &self.selected {
+            self.parts[index].flip_left_right();
+        }
+        self.invalidate_toolpath();
+        self.status = "Flipped selection".into();
     }
 
     pub fn start_nest(&mut self, ctx: &egui::Context, settings: NestSettings) {
@@ -374,11 +396,7 @@ impl Study {
     }
 
     pub fn refresh_spacing(&mut self, ctx: &egui::Context) {
-        if self.spacing.is_none()
-            && self.nesting.is_none()
-            && !self.view.moving_parts()
-            && !self.selecting_plasma_thickness()
-        {
+        if self.spacing.is_none() && self.nesting.is_none() && !self.selecting_plasma_thickness() {
             self.spacing = Some(toolpath::check_spacing(&self.parts, self.plasma));
             ctx.request_repaint();
         }

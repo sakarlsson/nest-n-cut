@@ -1,8 +1,95 @@
 use eframe::egui::{
-    self, Color32, Frame, Id, Key, Layout, Pos2, Response, Stroke, TextEdit, Ui, UiBuilder,
+    self, Color32, CursorIcon, Frame, Id, Key, Layout, Pos2, Response, Stroke, TextEdit, Ui,
+    UiBuilder,
 };
 
-use super::{ACCENT, CANVAS, Camera, Study, XY, apply_sheet, rectangle, snapped, xy};
+use super::{
+    ACCENT, CANVAS, Camera, Outline, Study, XY, apply_sheet, corners, rectangle, segment_pick,
+    snapped, xy,
+};
+
+#[derive(Clone, Copy)]
+pub(super) enum Edge {
+    Bottom,
+    Right,
+    Top,
+    Left,
+}
+
+impl Edge {
+    pub(super) fn pick(sheet: &Outline, camera: &Camera, pointer: Pos2) -> Option<Self> {
+        let bounds = sheet.bounds;
+        let min = bounds.min();
+        let max = bounds.max();
+        if bounds.width() <= 0.0
+            || bounds.height() <= 0.0
+            || !sheet.shape.interiors().is_empty()
+            || !sheet.shape.exterior().lines().all(|line| {
+                (line.start.x == line.end.x && (line.start.x == min.x || line.start.x == max.x))
+                    || (line.start.y == line.end.y
+                        && (line.start.y == min.y || line.start.y == max.y))
+            })
+        {
+            return None;
+        }
+
+        let [bottom_left, bottom_right, top_right, top_left] = corners(bounds);
+        [
+            (Self::Bottom, bottom_left, bottom_right),
+            (Self::Right, bottom_right, top_right),
+            (Self::Top, top_right, top_left),
+            (Self::Left, top_left, bottom_left),
+        ]
+        .into_iter()
+        .filter_map(|(edge, start, end)| {
+            let segment = camera.segment(camera.project(start), camera.project(end))?;
+            let (_, distance) = segment_pick(segment, pointer);
+            (distance < 6.0_f32.powi(2)).then_some((edge, distance))
+        })
+        .min_by(|(_, a), (_, b)| a.total_cmp(b))
+        .map(|(edge, _)| edge)
+    }
+
+    pub(super) fn cursor(self) -> CursorIcon {
+        match self {
+            Self::Left | Self::Right => CursorIcon::ResizeHorizontal,
+            Self::Bottom | Self::Top => CursorIcon::ResizeVertical,
+        }
+    }
+}
+
+pub(super) struct Resize {
+    pub(super) edge: Edge,
+    pub(super) preview: geo::Rect,
+    original: geo::Rect,
+    start: XY,
+}
+
+impl Resize {
+    pub(super) fn new(edge: Edge, bounds: geo::Rect, start: XY) -> Self {
+        Self {
+            edge,
+            preview: bounds,
+            original: bounds,
+            start,
+        }
+    }
+
+    pub(super) fn follow(&mut self, point: XY) {
+        let delta = snapped(point - self.start);
+        let mut min = self.original.min();
+        let mut max = self.original.max();
+        let width = self.original.width().min(1.0);
+        let height = self.original.height().min(1.0);
+        match self.edge {
+            Edge::Bottom => min.y = (min.y + delta.y).min(max.y - height),
+            Edge::Right => max.x = (max.x + delta.x).max(min.x + width),
+            Edge::Top => max.y = (max.y + delta.y).max(min.y + height),
+            Edge::Left => min.x = (min.x + delta.x).min(max.x - width),
+        }
+        self.preview = geo::Rect::new(min, max);
+    }
+}
 
 pub(super) struct Draft {
     start: XY,

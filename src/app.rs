@@ -5,8 +5,9 @@ use std::{
 };
 
 use eframe::egui::{
-    self, Align, Align2, Button, Color32, CornerRadius, DragValue, Frame, Id, Key, Layout, Margin,
-    Pos2, Rect, RichText, ScrollArea, Sense, Shape, Stroke, Ui, Vec2, vec2,
+    self, Align, Align2, Button, Color32, CornerRadius, DragValue, Frame, Id, Key,
+    KeyboardShortcut, Layout, Margin, Modifiers, Pos2, Rect, RichText, ScrollArea, Sense, Shape,
+    Stroke, Ui, Vec2, vec2,
 };
 
 use crate::{
@@ -28,6 +29,8 @@ const PANEL: Color32 = Color32::from_rgb(33, 43, 57);
 const BORDER: Color32 = Color32::from_rgb(54, 68, 87);
 const CLIPBOARD_LABEL: &str = "Nest & Cut profile selection";
 const LABEL: Color32 = Color32::from_rgb(224, 233, 243);
+const NEW_STUDY: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::N);
+const IMPORT_DXF: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
 
 pub struct App {
     studies: Vec<Study>,
@@ -297,7 +300,7 @@ impl App {
                 }
             });
             ribbon_separator(ui);
-            ribbon_group(ui, "Arrange", 309.0, |ui| {
+            ribbon_group(ui, "Arrange", 362.0, |ui| {
                 if command(
                     ui,
                     Icon::Rotate,
@@ -307,6 +310,16 @@ impl App {
                     false,
                 ) {
                     edit = Some(Edit::Rotate);
+                }
+                if command(
+                    ui,
+                    Icon::Flip,
+                    "Flip",
+                    "Flip each selected profile left to right about its center · F",
+                    has_selection,
+                    false,
+                ) {
+                    edit = Some(Edit::Flip);
                 }
                 if command(
                     ui,
@@ -447,7 +460,7 @@ impl App {
                     ui,
                     Icon::Fit,
                     "Fit",
-                    "Frame the sheet and profiles · F",
+                    "Frame the sheet and profiles",
                     true,
                     false,
                 ) {
@@ -538,57 +551,96 @@ impl App {
                 );
             }
             Edit::Rotate => study.rotate_selected(90.0),
+            Edit::Flip => study.flip_selected(),
             Edit::SelectAll => study.selected = (0..study.parts.len()).collect(),
             _ => (),
         }
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context, pointer: Option<XY>) {
-        if ctx.wants_keyboard_input() {
+        if !workspace_shortcuts_active(ctx) {
             return;
         }
-        let shortcuts = ctx.input(|input| {
-            let command = input.modifiers.command;
-            let key = |k| input.key_pressed(k);
-            let event = |predicate: fn(&egui::Event) -> bool| input.events.iter().any(predicate);
-            let edit = if (command && key(Key::X)) || event(|e| matches!(e, egui::Event::Cut)) {
-                Some(Edit::Cut)
-            } else if (command && key(Key::C)) || event(|e| matches!(e, egui::Event::Copy)) {
-                Some(Edit::Copy)
-            } else if (command && key(Key::V))
-                || event(|e| matches!(e, egui::Event::Paste(text) if text == CLIPBOARD_LABEL))
-            {
-                Some(Edit::Paste)
-            } else if command && key(Key::A) {
-                Some(Edit::SelectAll)
-            } else if key(Key::Delete) {
-                Some(Edit::Delete)
-            } else if !command && key(Key::R) {
-                Some(Edit::Rotate)
-            } else {
-                None
-            };
-            (
-                command && key(Key::N),
-                command && key(Key::O),
-                !command && key(Key::F),
-                edit,
-            )
-        });
-        let (new, open, fit, edit) = shortcuts;
-        if new {
+        if ctx.input_mut(|input| input.consume_shortcut(&NEW_STUDY)) {
             self.new_study(None);
-        } else if open && self.studies[self.active].nesting.is_none() {
-            self.pick_files();
-        } else if fit {
-            self.studies[self.active].view.request_fit();
-        } else if let Some(edit) = edit
-            && (self.studies[self.active].view.tool == Tool::Select
-                || (self.studies[self.active].view.tool.is_entry_points()
-                    && matches!(edit, Edit::Copy | Edit::Paste)))
+        } else if self.studies[self.active].nesting.is_none()
+            && ctx.input_mut(|input| input.consume_shortcut(&IMPORT_DXF))
         {
-            self.edit(ctx, edit, pointer);
+            self.pick_files();
+        } else {
+            let study = &self.studies[self.active];
+            let edit = ctx.input_mut(|input| {
+                Edit::SHORTCUTS.iter().find_map(|&(edit, shortcut, _)| {
+                    if !edit.shortcut_available(study, !self.clipboard.is_empty()) {
+                        return None;
+                    }
+                    let native = input.events.iter().any(|event| match (edit, event) {
+                        (Edit::Cut, egui::Event::Cut) | (Edit::Copy, egui::Event::Copy) => true,
+                        (Edit::Paste, egui::Event::Paste(text)) => text == CLIPBOARD_LABEL,
+                        _ => false,
+                    });
+                    let held_flip = matches!(edit, Edit::Flip)
+                        && !input.events.iter().any(|event| {
+                            matches!(
+                                event,
+                                egui::Event::Key {
+                                    key: Key::F,
+                                    pressed: true,
+                                    repeat: false,
+                                    ..
+                                }
+                            )
+                        });
+                    (native || (!held_flip && input.consume_shortcut(&shortcut))).then_some(edit)
+                })
+            });
+            if let Some(edit) = edit {
+                self.edit(ctx, edit, pointer);
+            }
         }
+    }
+
+    fn shortcut_hints(&self, ctx: &egui::Context) -> Vec<String> {
+        if ctx.memory(|memory| memory.top_modal_layer().is_some()) {
+            return vec![];
+        }
+        let study = &self.studies[self.active];
+        let keyboard = workspace_shortcuts_active(ctx);
+        let mut hints = vec![];
+        if self.gcode_panel.preview_has_focus(ctx, study.id) {
+            hints.push("↑ / ↓   Step through G-code".into());
+        }
+        if study.nesting.is_none() {
+            hints.extend(
+                study
+                    .view
+                    .shortcut_hints(
+                        !study.parts.is_empty(),
+                        !study.selected.is_empty(),
+                        keyboard,
+                    )
+                    .map(str::to_owned),
+            );
+        }
+        if keyboard {
+            hints.extend(
+                Edit::SHORTCUTS
+                    .iter()
+                    .filter(|(edit, _, _)| {
+                        edit.shortcut_available(study, !self.clipboard.is_empty())
+                    })
+                    .map(|(_, shortcut, label)| {
+                        format!("{}   {label}", ctx.format_shortcut(shortcut))
+                    }),
+            );
+            if study.nesting.is_none() {
+                hints.push(format!("{}   Import DXF", ctx.format_shortcut(&IMPORT_DXF)));
+            }
+            hints.push(format!("{}   New study", ctx.format_shortcut(&NEW_STUDY)));
+        }
+        hints.push("Middle-drag   Pan".into());
+        hints.push("Scroll   Zoom".into());
+        hints
     }
 
     fn nesting_panel(&mut self, ctx: &egui::Context, canvas: Rect) {
@@ -790,6 +842,7 @@ impl App {
                 });
             });
 
+        let shortcut_hints = self.shortcut_hints(ctx);
         egui::SidePanel::left("study-browser")
             .default_width(243.0)
             .width_range(213.0..=340.0)
@@ -798,7 +851,9 @@ impl App {
                     .fill(PANEL)
                     .inner_margin(Margin::symmetric(13, 14)),
             )
-            .show(ctx, |ui| sidebar(ui, &mut self.studies[self.active]));
+            .show(ctx, |ui| {
+                sidebar(ui, &mut self.studies[self.active], &shortcut_hints)
+            });
 
         let defaults_before_edit = self.studies[self.active].settings_before_edit();
         let canvas = egui::CentralPanel::default()
@@ -836,6 +891,9 @@ impl App {
             }
         }
         self.shortcuts(ctx, pointer);
+        if shortcut_hints != self.shortcut_hints(ctx) {
+            ctx.request_repaint();
+        }
     }
 }
 
@@ -916,8 +974,33 @@ fn display_name(path: &Path) -> String {
         .into_owned()
 }
 
-fn sidebar(ui: &mut Ui, study: &mut Study) {
+fn sidebar(ui: &mut Ui, study: &mut Study, shortcuts: &[String]) {
     ui.set_min_width(184.0);
+    if !shortcuts.is_empty() {
+        let font = egui::FontId::proportional(11.0);
+        let row_height = ui.fonts_mut(|fonts| fonts.row_height(&font)) + 2.0;
+        let height = (row_height * shortcuts.len() as f32 + 5.0).min(ui.available_height() * 0.4);
+        egui::TopBottomPanel::bottom("available-shortcuts")
+            .frame(Frame::NONE)
+            .exact_height(height)
+            .show_inside(ui, |ui| {
+                ui.add_space(4.0);
+                ScrollArea::vertical()
+                    .stick_to_bottom(true)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        for hint in shortcuts.iter().rev() {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(hint).font(font.clone()).color(MUTED),
+                                )
+                                .truncate(),
+                            );
+                        }
+                    });
+            });
+    }
     let editable = study.nesting.is_none();
     ui.label(RichText::new("Study browser").size(16.0).strong());
     ui.add_space(5.0);
@@ -953,9 +1036,14 @@ fn sidebar(ui: &mut Ui, study: &mut Study) {
     if study.parts.is_empty() {
         ui.label(RichText::new("Import a DXF to add profiles.").color(MUTED));
     }
+    let selection_height = match study.selected.len() {
+        0 => 0.0,
+        1 => 120.0,
+        _ => 44.0,
+    };
     ScrollArea::vertical()
         .id_salt(("profile-list", study.id))
-        .max_height((ui.available_height() - 195.0).max(85.0))
+        .max_height((ui.available_height() - selection_height).max(0.0))
         .show(ui, |ui| {
             for index in 0..study.parts.len() {
                 let part = &study.parts[index];
@@ -970,6 +1058,7 @@ fn sidebar(ui: &mut Ui, study: &mut Study) {
                 if row.clicked() {
                     let extend = ui.input(|input| input.modifiers.shift);
                     study.select(Some(index), extend, false);
+                    ui.ctx().request_repaint();
                 }
             }
         });
@@ -992,16 +1081,6 @@ fn sidebar(ui: &mut Ui, study: &mut Study) {
             });
         }
     }
-
-    ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-        ui.label(
-            RichText::new(
-                "Scroll zoom  ·  Middle-drag pan\nCtrl+left-drag orbit  ·  Shift-click select",
-            )
-            .size(11.0)
-            .color(MUTED),
-        );
-    });
 }
 
 fn section_heading(ui: &mut Ui, text: &str) {
@@ -1040,7 +1119,64 @@ enum Edit {
     Paste,
     Delete,
     Rotate,
+    Flip,
     SelectAll,
+}
+
+impl Edit {
+    const SHORTCUTS: [(Self, KeyboardShortcut, &'static str); 7] = [
+        (
+            Self::Flip,
+            KeyboardShortcut::new(Modifiers::NONE, Key::F),
+            "Flip left to right",
+        ),
+        (
+            Self::Rotate,
+            KeyboardShortcut::new(Modifiers::NONE, Key::R),
+            "Rotate 90°",
+        ),
+        (
+            Self::Delete,
+            KeyboardShortcut::new(Modifiers::NONE, Key::Delete),
+            "Remove selection",
+        ),
+        (
+            Self::Cut,
+            KeyboardShortcut::new(Modifiers::COMMAND, Key::X),
+            "Cut selection",
+        ),
+        (
+            Self::Copy,
+            KeyboardShortcut::new(Modifiers::COMMAND, Key::C),
+            "Copy selection",
+        ),
+        (
+            Self::Paste,
+            KeyboardShortcut::new(Modifiers::COMMAND, Key::V),
+            "Paste profiles",
+        ),
+        (
+            Self::SelectAll,
+            KeyboardShortcut::new(Modifiers::COMMAND, Key::A),
+            "Select all profiles",
+        ),
+    ];
+
+    fn shortcut_available(self, study: &Study, has_clipboard: bool) -> bool {
+        let tool = study.view.tool;
+        study.nesting.is_none()
+            && (tool == Tool::Select
+                || (tool.is_entry_points() && matches!(self, Self::Copy | Self::Paste)))
+            && match self {
+                Self::Paste => has_clipboard,
+                Self::SelectAll => !study.parts.is_empty(),
+                _ => !study.selected.is_empty(),
+            }
+    }
+}
+
+fn workspace_shortcuts_active(ctx: &egui::Context) -> bool {
+    !ctx.wants_keyboard_input() && ctx.memory(|memory| memory.top_modal_layer().is_none())
 }
 
 fn chrome(margin: Margin) -> Frame {
@@ -1147,6 +1283,7 @@ pub(crate) enum Icon {
     Toolpath,
     Gcode,
     Rotate,
+    Flip,
     Cut,
     Copy,
     Paste,
@@ -1249,6 +1386,11 @@ impl Icon {
                     (6.0, 4.0),
                 ]);
                 line(&[(1.0, -4.0), (6.0, -4.0), (6.0, -9.0)]);
+            }
+            Self::Flip => {
+                line(&[(0.0, -9.0), (0.0, 9.0)]);
+                line(&[(-3.5, -6.0), (-9.0, 5.0), (-3.5, 5.0), (-3.5, -6.0)]);
+                line(&[(3.5, -6.0), (9.0, 5.0), (3.5, 5.0), (3.5, -6.0)]);
             }
             Self::Cut => {
                 circle(-5.0, 5.0, 2.5);
@@ -1529,6 +1671,124 @@ mod tests {
 
         app.import_picked_files(vec![second.join("part.dxf")]);
         assert_eq!(settings::load_folder(&preference).unwrap(), Some(second));
+    }
+
+    #[test]
+    fn flip_mirrors_a_rotated_profile_and_appears_in_the_active_shortcuts() {
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        let drawing = include_bytes!("../example-dxf/example-2-01-Body3-f0.dxf");
+        let mut part = dxf_profiles("Body3", &mut drawing.as_slice())
+            .unwrap()
+            .remove(0);
+        part.position = xy(100.0, 100.0);
+        part.angle = 33.0;
+        let hole = ProfileContour::Hole(0);
+        let disabled = ProfileContour::Hole(1);
+        let entry = EntryPoint {
+            edge: 2,
+            fraction: 0.37,
+        };
+        assert!(part.set_entry(hole, entry));
+        part.toggle_cut(disabled);
+        let original = part.clone();
+        app.studies[0].append(vec![part]);
+        app.studies[0].selected.clear();
+
+        let frame = |app: &mut App, events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1080.0, 650.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| app.show(ctx),
+            )
+        };
+        let label = |output: &egui::FullOutput, name: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    Shape::Text(text) if text.galley.text() == name => {
+                        let pos = text.pos + text.galley.size() / 2.0;
+                        clipped.clip_rect.contains(pos).then_some(pos)
+                    }
+                    _ => None,
+                })
+        };
+        let click = |app: &mut App, pos| {
+            frame(app, vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                frame(
+                    app,
+                    vec![egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    }],
+                );
+            }
+        };
+        let f_key = |pressed| egui::Event::Key {
+            key: Key::F,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        let flip_hint = "F   Flip left to right";
+        let output = frame(&mut app, vec![]);
+        assert!(label(&output, flip_hint).is_none());
+        click(&mut app, label(&output, "◇  Body3").unwrap());
+        let output = frame(&mut app, vec![]);
+        let flip_position = label(&output, flip_hint).unwrap();
+        let rotate_position = label(&output, "R   Rotate 90°").unwrap();
+        assert!(flip_position.x < 243.0 && flip_position.y > rotate_position.y);
+
+        frame(&mut app, vec![f_key(true)]);
+        frame(&mut app, vec![f_key(true)]);
+        frame(&mut app, vec![f_key(false)]);
+        let study = &app.studies[0];
+        let flipped = &study.parts[0];
+        assert_eq!(flipped.position, original.position);
+        assert_eq!(flipped.angle, -original.angle);
+        assert!(!flipped.cut_enabled(disabled));
+        assert_eq!(flipped.entries().collect::<Vec<_>>(), vec![(hole, entry)]);
+        let reflect = |point: XY| xy(2.0 * original.position.x - point.x, point.y);
+        let original_entry = original.transform(entry.point(original.outline.contour(hole)));
+        let flipped_entry = flipped.transform(entry.point(flipped.outline.contour(hole)));
+        assert!(crate::geometry::norm(flipped_entry - reflect(original_entry)) < 1e-8);
+        let original_arc = original.curves(hole).unwrap()[0];
+        let flipped_arc = flipped.curves(hole).unwrap()[0];
+        assert!(
+            crate::geometry::norm(
+                flipped.transform(flipped_arc.point(0.37))
+                    - reflect(original.transform(original_arc.point(0.37))),
+            ) < 1e-8
+        );
+        crate::toolpath::plan(&study.sheet, &study.parts, study.plasma).unwrap();
+
+        let output = frame(&mut app, vec![]);
+        click(&mut app, label(&output, "Flip").unwrap());
+        assert_eq!(app.studies[0].parts[0].angle, original.angle);
+        assert_eq!(
+            app.studies[0].parts[0].outline.shape,
+            original.outline.shape
+        );
+        let name_field = Id::new(("study-name", app.studies[0].id));
+        ctx.memory_mut(|memory| memory.request_focus(name_field));
+        let output = frame(&mut app, vec![f_key(true)]);
+        assert!(label(&output, flip_hint).is_none());
+        assert_eq!(app.studies[0].parts[0].angle, original.angle);
+        frame(&mut app, vec![f_key(false)]);
+        ctx.memory_mut(|memory| memory.surrender_focus(name_field));
+        app.studies[0].view.set_tool(Tool::Polygon);
+        let output = frame(&mut app, vec![]);
+        assert!(label(&output, flip_hint).is_none());
+        assert!(label(&output, "Esc   Cancel sheet drawing").is_some());
+        assert!(label(&output, "Enter   Finish polygon").is_none());
     }
 
     #[test]
