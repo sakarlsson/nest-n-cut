@@ -20,6 +20,7 @@ mod sequence;
 use leads::{Start, contour_starts};
 
 pub const ARC_TOLERANCE: f64 = 0.01;
+const KERF_BUFFER_FRAGMENT_LIMIT_MM: f64 = 0.0001;
 
 fn default_lead_in_enabled() -> bool {
     true
@@ -561,10 +562,7 @@ fn compensated(nominal: Polygon, offset: f64) -> Result<Polygon, String> {
     if offset == 0.0 {
         return Ok(nominal.orient(Direction::Reversed));
     }
-    let mut buffered = nominal.buffer(offset).0;
-    let [material] = buffered.as_mut_slice() else {
-        return Err("Kerf compensation could not produce one profile".into());
-    };
+    let material = single_exterior_offset(nominal.buffer(offset).0)?;
     let before = nominal.interiors();
     let after = material.interiors();
     if before.len() != after.len()
@@ -585,6 +583,23 @@ fn compensated(nominal: Polygon, offset: f64) -> Result<Polygon, String> {
     Ok(material.orient(Direction::Reversed))
 }
 
+fn single_exterior_offset(mut components: Vec<Polygon>) -> Result<Polygon, String> {
+    if components.len() > 1 {
+        // An outward buffer of one connected profile can leave tiny, disconnected
+        // polygons when nearly coincident offset edges are resolved.
+        components.retain(|component| {
+            component.bounding_rect().is_some_and(|bounds| {
+                bounds.width().max(bounds.height()) > KERF_BUFFER_FRAGMENT_LIMIT_MM
+            })
+        });
+    }
+    if components.len() == 1 {
+        Ok(components.pop().unwrap())
+    } else {
+        Err("Kerf compensation could not produce one profile".into())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -597,6 +612,23 @@ mod tests {
 
     fn sheet(size: f64) -> Outline {
         Outline::new(rectangle(xy(0.0, 0.0), xy(size, size)))
+    }
+
+    #[test]
+    fn exterior_offset_ignores_only_disconnected_submicron_fragments() {
+        let outline = rectangle(xy(10.0, 10.0), xy(30.0, 30.0));
+        let fragment = rectangle(xy(40.0, 40.0), xy(40.00004, 40.000005));
+        let thin_component = rectangle(xy(40.0, 40.0), xy(42.0, 40.000005));
+
+        assert_eq!(
+            single_exterior_offset(vec![fragment.clone(), outline.clone()]).unwrap(),
+            outline
+        );
+        assert!(single_exterior_offset(vec![outline, thin_component]).is_err());
+        assert_eq!(
+            single_exterior_offset(vec![fragment.clone()]).unwrap(),
+            fragment
+        );
     }
 
     #[test]
